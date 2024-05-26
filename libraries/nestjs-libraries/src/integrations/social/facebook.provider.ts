@@ -5,6 +5,7 @@ import {
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import dayjs from 'dayjs';
 
 export class FacebookProvider implements SocialProvider {
   identifier = 'facebook';
@@ -12,47 +13,25 @@ export class FacebookProvider implements SocialProvider {
   isBetweenSteps = true;
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
-    const { access_token, expires_in, ...all } = await (
-      await fetch(
-        'https://graph.facebook.com/v19.0/oauth/access_token' +
-          '?grant_type=fb_exchange_token' +
-          `&client_id=${process.env.FACEBOOK_APP_ID}` +
-          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
-          `&fb_exchange_token=${refresh_token}`
-      )
-    ).json();
-
-    const {
-      id,
-      name,
-      picture: {
-        data: { url },
-      },
-    } = await (
-      await fetch(
-        `https://graph.facebook.com/v19.0/me?fields=id,name,picture&access_token=${access_token}`
-      )
-    ).json();
-
     return {
-      id,
-      name,
-      accessToken: access_token,
-      refreshToken: access_token,
-      expiresIn: expires_in,
-      picture: url,
+      refreshToken: '',
+      expiresIn: 0,
+      accessToken: '',
+      id: '',
+      name: '',
+      picture: '',
       username: '',
     };
   }
 
-  async generateAuthUrl() {
+  async generateAuthUrl(refresh?: string) {
     const state = makeId(6);
     return {
       url:
         'https://www.facebook.com/v19.0/dialog/oauth' +
         `?client_id=${process.env.FACEBOOK_APP_ID}` +
         `&redirect_uri=${encodeURIComponent(
-          `${process.env.FRONTEND_URL}/integrations/social/facebook`
+          `${process.env.FRONTEND_URL}/integrations/social/facebook${refresh ? `?refresh=${refresh}` : ''}`
         )}` +
         `&state=${state}` +
         '&scope=pages_show_list,business_management,pages_manage_posts,publish_video,pages_manage_engagement,pages_read_engagement',
@@ -61,28 +40,50 @@ export class FacebookProvider implements SocialProvider {
     };
   }
 
-  async authenticate(params: { code: string; codeVerifier: string }) {
+  async authenticate(params: {
+    code: string;
+    codeVerifier: string;
+    refresh?: string;
+  }) {
     const getAccessToken = await (
       await fetch(
-        'https://graph.facebook.com/v19.0/oauth/access_token' +
+        'https://graph.facebook.com/v20.0/oauth/access_token' +
           `?client_id=${process.env.FACEBOOK_APP_ID}` +
           `&redirect_uri=${encodeURIComponent(
-            `${process.env.FRONTEND_URL}/integrations/social/facebook`
+            `${process.env.FRONTEND_URL}/integrations/social/facebook${
+              params.refresh ? `?refresh=${params.refresh}` : ''
+            }`
           )}` +
           `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
           `&code=${params.code}`
       )
     ).json();
 
-    const { access_token, expires_in, ...all } = await (
+    const { access_token } = await (
       await fetch(
-        'https://graph.facebook.com/v19.0/oauth/access_token' +
+        'https://graph.facebook.com/v20.0/oauth/access_token' +
           '?grant_type=fb_exchange_token' +
           `&client_id=${process.env.FACEBOOK_APP_ID}` +
           `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
-          `&fb_exchange_token=${getAccessToken.access_token}`
+          `&fb_exchange_token=${getAccessToken.access_token}&fields=access_token,expires_in`
       )
     ).json();
+
+    if (params.refresh) {
+      const information = await this.fetchPageInformation(
+        access_token,
+        params.refresh
+      );
+      return {
+        id: information.id,
+        name: information.name,
+        accessToken: information.access_token,
+        refreshToken: information.access_token,
+        expiresIn: dayjs().add(59, 'days').unix() - dayjs().unix(),
+        picture: information.picture,
+        username: information.username,
+      };
+    }
 
     const {
       id,
@@ -101,7 +102,7 @@ export class FacebookProvider implements SocialProvider {
       name,
       accessToken: access_token,
       refreshToken: access_token,
-      expiresIn: expires_in,
+      expiresIn: dayjs().add(59, 'days').unix() - dayjs().unix(),
       picture: url,
       username: '',
     };
@@ -122,12 +123,13 @@ export class FacebookProvider implements SocialProvider {
       id,
       name,
       access_token,
+      username,
       picture: {
         data: { url },
       },
     } = await (
       await fetch(
-        `https://graph.facebook.com/v20.0/${pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`
+        `https://graph.facebook.com/v20.0/${pageId}?fields=username,access_token,name,picture.type(large)&access_token=${accessToken}`
       )
     ).json();
 
@@ -136,6 +138,7 @@ export class FacebookProvider implements SocialProvider {
       name,
       access_token,
       picture: url,
+      username,
     };
   }
 
@@ -148,7 +151,7 @@ export class FacebookProvider implements SocialProvider {
 
     let finalId = '';
     let finalUrl = '';
-    if ((firstPost?.media?.[0]?.path?.indexOf('mp4') || 0) > -1) {
+    if ((firstPost?.media?.[0]?.path?.indexOf('mp4') || -2) > -1) {
       const { id: videoId, permalink_url } = await (
         await fetch(
           `https://graph.facebook.com/v20.0/${id}/videos?access_token=${accessToken}&fields=id,permalink_url`,
@@ -193,7 +196,11 @@ export class FacebookProvider implements SocialProvider {
             })
           );
 
-      const { id: postId, permalink_url } = await (
+      const {
+        id: postId,
+        permalink_url,
+        ...all
+      } = await (
         await fetch(
           `https://graph.facebook.com/v20.0/${id}/feed?access_token=${accessToken}&fields=id,permalink_url`,
           {
