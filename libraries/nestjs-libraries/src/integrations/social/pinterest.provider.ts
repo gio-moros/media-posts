@@ -9,15 +9,16 @@ import { PinterestSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/provi
 import axios from 'axios';
 import FormData from 'form-data';
 import { timer } from '@gitroom/helpers/utils/timer';
+import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
-export class PinterestProvider implements SocialProvider {
+export class PinterestProvider extends SocialAbstract implements SocialProvider {
   identifier = 'pinterest';
   name = 'Pinterest';
   isBetweenSteps = false;
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
     const { access_token, expires_in } = await (
-      await fetch('https://api-sandbox.pinterest.com/v5/oauth/token', {
+      await this.fetch('https://api.pinterest.com/v5/oauth/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -36,7 +37,7 @@ export class PinterestProvider implements SocialProvider {
     ).json();
 
     const { id, profile_image, username } = await (
-      await fetch('https://api-sandbox.pinterest.com/v5/user_account', {
+      await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${access_token}`,
@@ -78,7 +79,7 @@ export class PinterestProvider implements SocialProvider {
     refresh: string;
   }) {
     const { access_token, refresh_token, expires_in } = await (
-      await fetch('https://api-sandbox.pinterest.com/v5/oauth/token', {
+      await this.fetch('https://api.pinterest.com/v5/oauth/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -95,7 +96,7 @@ export class PinterestProvider implements SocialProvider {
     ).json();
 
     const { id, profile_image, username } = await (
-      await fetch('https://api-sandbox.pinterest.com/v5/user_account', {
+      await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${access_token}`,
@@ -116,7 +117,7 @@ export class PinterestProvider implements SocialProvider {
 
   async boards(accessToken: string) {
     const { items } = await (
-      await fetch('https://api-sandbox.pinterest.com/v5/boards', {
+      await this.fetch('https://api.pinterest.com/v5/boards', {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -147,7 +148,7 @@ export class PinterestProvider implements SocialProvider {
 
     if (findMp4) {
       const { upload_url, media_id, upload_parameters } = await (
-        await fetch('https://api-sandbox.pinterest.com/v5/media', {
+        await this.fetch('https://api.pinterest.com/v5/media', {
           method: 'POST',
           body: JSON.stringify({
             media_type: 'video',
@@ -180,8 +181,8 @@ export class PinterestProvider implements SocialProvider {
       while (statusCode !== 'succeeded') {
         console.log('trying');
         const mediafile = await (
-          await fetch(
-            'https://api-sandbox.pinterest.com/v5/media/' + media_id,
+          await this.fetch(
+            'https://api.pinterest.com/v5/media/' + media_id,
             {
               method: 'GET',
               headers: {
@@ -208,7 +209,7 @@ export class PinterestProvider implements SocialProvider {
         link,
         ...all
       } = await (
-        await fetch('https://api-sandbox.pinterest.com/v5/pins', {
+        await this.fetch('https://api.pinterest.com/v5/pins', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${accessToken}`,
