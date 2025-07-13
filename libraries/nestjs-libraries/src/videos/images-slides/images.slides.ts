@@ -31,6 +31,7 @@ async function getAudioDuration(buffer: Buffer): Promise<number> {
   title: 'Image Text Slides',
   description: 'Generate videos slides from images and text',
   placement: 'text-to-image',
+  trial: true,
   available:
     !!process.env.ELEVENSLABS_API_KEY &&
     !!process.env.TRANSLOADIT_AUTH &&
