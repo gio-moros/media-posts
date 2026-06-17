@@ -35,6 +35,32 @@ func TestPostgresStoreIntegrationByIDUsesOrganizationAndActiveChannel(t *testing
 	}
 }
 
+func TestPostgresStoreActiveIntegrationsFiltersInactiveAndReddit(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, "organizationId", "providerIdentifier", name, COALESCE(picture, '') FROM "Integration" WHERE "organizationId" = $1 AND "deletedAt" IS NULL AND disabled = false AND "providerIdentifier" <> 'reddit' ORDER BY "createdAt" DESC`)).
+		WithArgs("org_1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "organizationId", "providerIdentifier", "name", "picture"}).
+			AddRow("integration_1", "org_1", "mock", "Mock Channel", ""))
+
+	store := NewPostgresStore(db)
+
+	got, err := store.ActiveIntegrations(context.Background(), "org_1")
+	if err != nil {
+		t.Fatalf("active integrations: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "integration_1" || got[0].ProviderIdentifier != "mock" {
+		t.Fatalf("unexpected active integrations: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreUpsertPostWritesPrismaPostRow(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

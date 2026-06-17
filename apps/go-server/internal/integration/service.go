@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -12,16 +13,23 @@ import (
 const (
 	ProviderMock        = "mock"
 	DefaultPostingTimes = `[{"time":120}, {"time":400}, {"time":700}]`
+	MockMaxLength       = 5000
 )
 
 var (
 	ErrProviderNotSupported = errors.New("integration provider not supported")
 	ErrStoreUnavailable     = errors.New("integration store unavailable")
+	ErrIntegrationNotFound  = errors.New("integration not found")
+	ErrProviderNotFound     = errors.New("integration provider not found")
+	ErrToolNotFound         = errors.New("integration tool not found")
+	ErrNotChromeExtension   = errors.New("Not a Chrome extension integration")
+	ErrExtensionRefreshGap  = errors.New("extension refresh provider authentication is not implemented in the Go migration yet")
 )
 
 type Store interface {
 	UpsertIntegration(ctx context.Context, req UpsertIntegration) (Integration, error)
 	ListByOrganization(ctx context.Context, orgID string) ([]Integration, error)
+	IntegrationByID(ctx context.Context, orgID string, id string) (*Integration, error)
 	IntegrationForOrder(ctx context.Context, id string, order string, userID string, orgID string) (*OrderIntegration, error)
 	ProviderIdentifier(ctx context.Context, orgID string, id string) (string, error)
 	Mentions(ctx context.Context, platform string, query string) ([]Mention, error)
@@ -39,7 +47,10 @@ type Store interface {
 }
 
 type Service struct {
-	store Store
+	store            Store
+	telegramProvider TelegramProvider
+	moltbookProvider MoltbookProvider
+	pageFetchers     map[string]ProviderPageFetcher
 }
 
 type ProvidersResponse struct {
@@ -55,6 +66,53 @@ type Provider struct {
 	IsExternal        bool   `json:"isExternal"`
 	IsWeb3            bool   `json:"isWeb3"`
 	IsChromeExtension bool   `json:"isChromeExtension"`
+}
+
+type PublicSettingsResponse struct {
+	Output PublicSettingsOutput `json:"output"`
+}
+
+type PublicSettingsOutput struct {
+	Rules     string `json:"rules"`
+	MaxLength int    `json:"maxLength"`
+	Settings  any    `json:"settings"`
+	Tools     []any  `json:"tools"`
+}
+
+type TriggerRequest struct {
+	MethodName string            `json:"methodName"`
+	Data       map[string]string `json:"data"`
+}
+
+type TriggerResponse struct {
+	Output any `json:"output"`
+}
+
+type SocialAuthURLRequest struct {
+	Refresh     string
+	ExternalURL string
+	RedirectURL string
+	Onboarding  bool
+	State       string
+	Code        string
+}
+
+type SocialAuthURLResponse struct {
+	URL string `json:"url,omitempty"`
+	Err bool   `json:"err,omitempty"`
+}
+
+type ExtensionRefreshRequest struct {
+	IntegrationID  string
+	OrganizationID string
+	InternalID     string
+	Provider       string
+	Cookies        string
+}
+
+type ExtensionRefreshResponse struct {
+	Success bool   `json:"success"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type Integration struct {
@@ -84,6 +142,9 @@ type MockConnectRequest struct {
 	InternalID string `json:"internalId"`
 	Username   string `json:"username"`
 	Timezone   int    `json:"timezone"`
+	State      string `json:"state"`
+	Code       string `json:"code"`
+	Refresh    string `json:"refresh"`
 }
 
 type ConnectedResponse struct {
@@ -305,6 +366,113 @@ func (s *Service) ListConnected(ctx context.Context, orgID string) (ConnectedRes
 	return response, nil
 }
 
+func (s *Service) PublicSettings(ctx context.Context, orgID string, id string) (PublicSettingsResponse, error) {
+	if s.store == nil {
+		return PublicSettingsResponse{}, ErrStoreUnavailable
+	}
+
+	row, err := s.store.IntegrationByID(ctx, orgID, id)
+	if err != nil {
+		return PublicSettingsResponse{}, err
+	}
+	if row == nil {
+		return PublicSettingsResponse{}, ErrIntegrationNotFound
+	}
+
+	switch row.ProviderIdentifier {
+	case ProviderMock:
+		return PublicSettingsResponse{
+			Output: PublicSettingsOutput{
+				Rules:     "",
+				MaxLength: MockMaxLength,
+				Settings:  "No additional settings required",
+				Tools:     []any{},
+			},
+		}, nil
+	default:
+		return PublicSettingsResponse{
+			Output: PublicSettingsOutput{
+				Rules:     "",
+				MaxLength: 0,
+				Settings:  map[string]any{},
+				Tools:     []any{},
+			},
+		}, nil
+	}
+}
+
+func (s *Service) PublicIntegrationTrigger(ctx context.Context, orgID string, id string, req TriggerRequest) (TriggerResponse, error) {
+	if s.store == nil {
+		return TriggerResponse{}, ErrStoreUnavailable
+	}
+
+	row, err := s.store.IntegrationByID(ctx, orgID, id)
+	if err != nil {
+		return TriggerResponse{}, err
+	}
+	if row == nil {
+		return TriggerResponse{}, ErrIntegrationNotFound
+	}
+
+	if _, ok := providerDefinitions()[row.ProviderIdentifier]; !ok {
+		return TriggerResponse{}, ErrProviderNotFound
+	}
+
+	// The local mock provider intentionally exposes no public trigger tools.
+	// Returning ToolNotFound preserves the NestJS contract until real adapters are ported.
+	return TriggerResponse{}, ErrToolNotFound
+}
+
+func (s *Service) FunctionIntegration(ctx context.Context, orgID string, req IntegrationFunctionRequest) (any, error) {
+	if s.store == nil {
+		return nil, ErrStoreUnavailable
+	}
+
+	row, err := s.store.IntegrationByID(ctx, orgID, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, ErrIntegrationNotFound
+	}
+
+	if _, ok := providerDefinitions()[row.ProviderIdentifier]; !ok {
+		return nil, ErrProviderNotFound
+	}
+
+	// The local mock provider intentionally exposes no dynamic function tools.
+	// Live provider functions stay behind explicit adapter work.
+	return nil, ErrToolNotFound
+}
+
+func (s *Service) SocialAuthURL(provider string, req SocialAuthURLRequest, frontendURL string) (SocialAuthURLResponse, error) {
+	if _, ok := providerDefinitions()[provider]; !ok {
+		return SocialAuthURLResponse{}, ErrProviderNotSupported
+	}
+	return SocialAuthURLResponse{URL: localSocialCallbackURL(provider, req, frontendURL)}, nil
+}
+
+func (s *Service) ExtensionRefresh(ctx context.Context, req ExtensionRefreshRequest) (ExtensionRefreshResponse, error) {
+	if s.store == nil {
+		return ExtensionRefreshResponse{}, ErrStoreUnavailable
+	}
+
+	row, err := s.store.IntegrationByID(ctx, req.OrganizationID, req.IntegrationID)
+	if err != nil {
+		return ExtensionRefreshResponse{}, err
+	}
+	if row == nil || row.InternalID != req.InternalID {
+		return ExtensionRefreshResponse{}, ErrIntegrationNotFound
+	}
+
+	provider, ok := providerDefinitions()[req.Provider]
+	if !ok || !provider.IsChromeExtension {
+		return ExtensionRefreshResponse{}, ErrNotChromeExtension
+	}
+
+	return ExtensionRefreshResponse{}, ErrExtensionRefreshGap
+}
+
 func (s *Service) IntegrationForOrder(ctx context.Context, id string, order string, userID string, orgID string) (*OrderIntegration, error) {
 	if s.store == nil {
 		return nil, ErrStoreUnavailable
@@ -431,6 +599,43 @@ func (s *Service) UpdateCustomerName(ctx context.Context, orgID string, id strin
 		return UpdateResult{}, ErrStoreUnavailable
 	}
 	return s.store.UpdateCustomerName(ctx, orgID, id, strings.TrimSpace(req.Name))
+}
+
+func localSocialCallbackURL(provider string, req SocialAuthURLRequest, frontendURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(frontendURL), "/")
+	raw := "/integrations/social/" + url.PathEscape(provider)
+	if base != "" {
+		raw = base + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	query := parsed.Query()
+	state := strings.TrimSpace(req.State)
+	if state == "" {
+		state = "local-" + provider + "-auth"
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		code = "local-" + provider + "-code"
+	}
+	query.Set("state", state)
+	query.Set("code", code)
+	if req.Refresh != "" {
+		query.Set("refresh", req.Refresh)
+	}
+	if req.ExternalURL != "" {
+		query.Set("externalUrl", req.ExternalURL)
+	}
+	if req.RedirectURL != "" {
+		query.Set("redirectUrl", req.RedirectURL)
+	}
+	if req.Onboarding {
+		query.Set("onboarding", "true")
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func providerDefinitions() map[string]Provider {

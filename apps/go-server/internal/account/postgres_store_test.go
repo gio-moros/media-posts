@@ -120,6 +120,109 @@ func TestPostgresStoreCreateLocalOrganizationAndUserMatchesPrismaSchema(t *testi
 	}
 }
 
+func TestPostgresStoreFindProviderUserByProviderIDMapsPrismaUserFields(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, email, COALESCE(password, ''), "providerName", "providerId", activated, "isSuperAdmin", COALESCE(name, ''), COALESCE("lastName", ''), timezone FROM "User" WHERE "providerId" = $1 AND "providerName" = $2 LIMIT 1`)).
+		WithArgs("generic_1", ProviderGeneric).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id",
+			"email",
+			"password",
+			"providerName",
+			"providerId",
+			"activated",
+			"isSuperAdmin",
+			"name",
+			"lastName",
+			"timezone",
+		}).AddRow("user_1", "user@example.com", "", ProviderGeneric, "generic_1", true, false, "Ada", "Lovelace", 0))
+
+	store := NewPostgresStore(db, "postiz-secret")
+	user, err := store.FindProviderUserByProviderID(context.Background(), "generic_1", ProviderGeneric)
+	if err != nil {
+		t.Fatalf("find provider user: %v", err)
+	}
+	if user == nil {
+		t.Fatal("expected user")
+	}
+	if user.ID != "user_1" || user.Email != "user@example.com" || user.ProviderName != ProviderGeneric || user.ProviderID != "generic_1" {
+		t.Fatalf("unexpected user mapping: %#v", user)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreCreateProviderOrganizationAndUserMatchesPrismaSchema(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "Organization" (id, name, "apiKey", "allowTrial", "isTrailing", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, true, NOW(), NOW())`)).
+		WithArgs("org_1", "Acme", anyString{}).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "User" (id, email, password, "providerName", "providerId", timezone, ip, agent, activated, "createdAt", "updatedAt", "lastReadNotifications", "lastOnline") VALUES ($1, $2, '', $3, $4, 0, $5, $6, true, NOW(), NOW(), NOW(), NOW())`)).
+		WithArgs("user_1", "user@example.com", ProviderGeneric, "generic_1", "127.0.0.1", "test-agent").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "UserOrganization" (id, "userId", "organizationId", role, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, NOW(), NOW())`)).
+		WithArgs("user_org_1", "user_1", "org_1", "SUPERADMIN").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	store := NewPostgresStore(db, "postiz-secret")
+	generatedIDs := 0
+	store.idGenerator = func() string {
+		switch generatedIDs {
+		case 0:
+			generatedIDs++
+			return "org_1"
+		case 1:
+			generatedIDs++
+			return "user_1"
+		default:
+			generatedIDs++
+			return "user_org_1"
+		}
+	}
+	store.randomString = func(length int) (string, error) {
+		if length != 20 {
+			t.Fatalf("expected api key random string length 20, got %d", length)
+		}
+		return "ABCDEFGHIJKLMNOPQRST", nil
+	}
+
+	created, err := store.CreateProviderOrganizationAndUser(context.Background(), CreateProviderOrgUser{
+		Email:      "user@example.com",
+		Provider:   ProviderGeneric,
+		ProviderID: "generic_1",
+		Company:    "Acme",
+		IPAddress:  "127.0.0.1",
+		UserAgent:  "test-agent",
+	})
+	if err != nil {
+		t.Fatalf("create provider org and user: %v", err)
+	}
+	if created.OrganizationID != "org_1" {
+		t.Fatalf("expected org_1, got %q", created.OrganizationID)
+	}
+	if created.User.ProviderName != ProviderGeneric || created.User.ProviderID != "generic_1" || !created.User.Activated {
+		t.Fatalf("unexpected created user: %#v", created.User)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreUserByIDMapsActivatedUser(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

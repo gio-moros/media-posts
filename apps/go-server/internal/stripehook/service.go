@@ -2,19 +2,29 @@ package stripehook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/subscriptions"
 )
 
-var ErrMutationNotImplemented = errors.New("stripe webhook mutation handling is not implemented in the Go migration yet")
+const stripeSignatureTolerance = 5 * time.Minute
+
+var (
+	ErrMissingSignature = errors.New("missing stripe signature")
+	ErrInvalidSignature = errors.New("invalid stripe signature")
+)
 
 type Service struct {
 	subscriptions *subscriptions.Service
+	signingKey    string
 }
 
 type Event struct {
@@ -45,13 +55,29 @@ func NewService() *Service {
 	return &Service{}
 }
 
+func NewServiceWithSigningKey(signingKey string) *Service {
+	return &Service{signingKey: strings.TrimSpace(signingKey)}
+}
+
 func NewServiceWithSubscriptions(service *subscriptions.Service) *Service {
 	return &Service{subscriptions: service}
 }
 
-func (s *Service) Handle(ctx context.Context, body io.Reader) (Response, error) {
+func NewServiceWithSubscriptionsAndSigningKey(service *subscriptions.Service, signingKey string) *Service {
+	return &Service{subscriptions: service, signingKey: strings.TrimSpace(signingKey)}
+}
+
+func (s *Service) Handle(ctx context.Context, body io.Reader, signatureHeader ...string) (Response, error) {
+	payload, err := io.ReadAll(body)
+	if err != nil {
+		return Response{}, err
+	}
+	if err := s.verifySignature(payload, firstSignatureHeader(signatureHeader)); err != nil {
+		return Response{}, err
+	}
+
 	var event Event
-	if err := json.NewDecoder(body).Decode(&event); err != nil {
+	if err := json.Unmarshal(payload, &event); err != nil {
 		return Response{}, err
 	}
 
@@ -66,7 +92,7 @@ func (s *Service) Handle(ctx context.Context, body io.Reader) (Response, error) 
 		"customer.subscription.updated",
 		"customer.subscription.deleted":
 		if s.subscriptions == nil {
-			return Response{}, ErrMutationNotImplemented
+			return Response{OK: false}, nil
 		}
 		return s.handleSubscriptionEvent(ctx, event)
 	default:
@@ -101,6 +127,64 @@ func (s *Service) handleSubscriptionEvent(ctx context.Context, event Event) (Res
 	default:
 		return Response{OK: true}, nil
 	}
+}
+
+func (s *Service) verifySignature(payload []byte, header string) error {
+	secret := strings.TrimSpace(s.signingKey)
+	if secret == "" {
+		return nil
+	}
+	timestamp, signatures := parseStripeSignature(header)
+	if timestamp == "" || len(signatures) == 0 {
+		return ErrMissingSignature
+	}
+
+	timestampUnix, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return ErrInvalidSignature
+	}
+	age := time.Since(time.Unix(timestampUnix, 0))
+	if age < 0 {
+		age = -age
+	}
+	if age > stripeSignatureTolerance {
+		return ErrInvalidSignature
+	}
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(timestamp + "." + string(payload)))
+	expected := hex.EncodeToString(mac.Sum(nil))
+	for _, signature := range signatures {
+		if hmac.Equal([]byte(signature), []byte(expected)) {
+			return nil
+		}
+	}
+	return ErrInvalidSignature
+}
+
+func firstSignatureHeader(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func parseStripeSignature(header string) (string, []string) {
+	var timestamp string
+	var signatures []string
+	for _, part := range strings.Split(header, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "t":
+			timestamp = value
+		case "v1":
+			signatures = append(signatures, value)
+		}
+	}
+	return timestamp, signatures
 }
 
 func stringValue(value any) string {

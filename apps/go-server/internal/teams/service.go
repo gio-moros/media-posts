@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/email"
 )
 
 var (
@@ -27,6 +28,7 @@ type Service struct {
 	store       Store
 	frontendURL string
 	jwtSecret   string
+	emailSender email.Sender
 	idGen       func(int) (string, error)
 	now         func() time.Time
 }
@@ -78,6 +80,12 @@ func NewService(store Store, frontendURL string, jwtSecret string) *Service {
 	}
 }
 
+func NewServiceWithEmailSender(store Store, frontendURL string, jwtSecret string, emailSender email.Sender) *Service {
+	service := NewService(store, frontendURL, jwtSecret)
+	service.emailSender = emailSender
+	return service
+}
+
 func (s *Service) List(ctx context.Context, orgID string) (TeamResponse, error) {
 	if orgID == "" {
 		return TeamResponse{}, ErrInvalidInvite
@@ -105,7 +113,17 @@ func (s *Service) Invite(ctx context.Context, orgID string, req InviteRequest) (
 	if err != nil {
 		return InviteResponse{}, err
 	}
-	return InviteResponse{URL: s.frontendURL + "/?org=" + token}, nil
+	url := s.frontendURL + "/?org=" + token
+	if req.SendEmail && s.emailSender != nil {
+		if err := s.emailSender.SendEmail(ctx, email.Message{
+			To:      req.Email,
+			Subject: "You have been invited to join an organization",
+			HTML:    `You have been invited to join an organization. Click <a href="` + url + `">here</a> to join.<br />The link will expire in 1 hour.`,
+		}); err != nil {
+			return InviteResponse{}, err
+		}
+	}
+	return InviteResponse{URL: url}, nil
 }
 
 func (s *Service) Delete(ctx context.Context, orgID string, currentRole string, userID string) (UserOrganization, error) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/app"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/autopost"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 	postizworker "github.com/gitroomhq/postiz-app/apps/go-server/internal/worker"
@@ -28,6 +29,7 @@ func main() {
 	defer closeDB()
 
 	var starter posts.WorkflowStarter
+	var autopostWorkflows autopost.WorkflowController
 	if db != nil {
 		temporalClient, closeTemporal, err := openTemporalClient(cfg)
 		if err != nil {
@@ -35,10 +37,12 @@ func main() {
 			os.Exit(1)
 		}
 		defer closeTemporal()
-		starter = postizworker.NewTemporalStarter(temporalClient)
+		temporalStarter := postizworker.NewTemporalStarter(temporalClient)
+		starter = temporalStarter
+		autopostWorkflows = temporalStarter
 	}
 
-	server := app.NewAPIServerWithWorkflowStarter(cfg, logger, db, starter)
+	server := app.NewAPIServerWithWorkflowControllers(cfg, logger, db, starter, autopostWorkflows)
 
 	if err := server.Run(context.Background()); err != nil {
 		logger.Error("api stopped", "error", err)

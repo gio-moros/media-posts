@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/analytics"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/integration"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/media"
@@ -111,6 +113,166 @@ func TestPublicAPIIntegrationAndGroupListsUsePublicOrganization(t *testing.T) {
 	}
 	if store.deleteOrgID != "org_public" || store.deleteIntegrationID != "integration_1" {
 		t.Fatalf("unexpected public integration delete flow: %#v", store)
+	}
+}
+
+func TestPublicAPISocialAuthURLReturnsMockCallback(t *testing.T) {
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(&integrationRouteStore{}),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/public/v1/social/mock?refresh=integration_1", nil)
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	var body integration.SocialAuthURLResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	parsed, err := url.Parse(body.URL)
+	if err != nil {
+		t.Fatalf("parse returned url: %v", err)
+	}
+	if parsed.Path != "/integrations/social/mock" || parsed.Query().Get("state") == "" || parsed.Query().Get("refresh") != "integration_1" {
+		t.Fatalf("unexpected returned url: %q", body.URL)
+	}
+	claims, err := authcompat.VerifyJWT(parsed.Query().Get("state"), "")
+	if err != nil {
+		t.Fatalf("verify returned state: %v", err)
+	}
+	if routeStringClaim(claims, "organizationId") != "org_public" || routeStringClaim(claims, "provider") != integration.ProviderMock {
+		t.Fatalf("unexpected public state claims: %#v", claims)
+	}
+
+	unsupported := httptest.NewRequest(http.MethodGet, "/public/v1/social/unknown", nil)
+	unsupported.Header.Set("Authorization", "api_key")
+	unsupportedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(unsupportedResponse, unsupported)
+	if unsupportedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported: expected status %d, got %d with body %q", http.StatusBadRequest, unsupportedResponse.Code, unsupportedResponse.Body.String())
+	}
+	if strings.TrimSpace(unsupportedResponse.Body.String()) != `{"msg":"Integration not allowed"}` {
+		t.Fatalf("unexpected unsupported body: %q", unsupportedResponse.Body.String())
+	}
+}
+
+func TestPublicAPIIntegrationSettingsUsePublicOrganization(t *testing.T) {
+	store := &integrationRouteStore{
+		integrationByIDResult: &integration.Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_public",
+			ProviderIdentifier: integration.ProviderMock,
+		},
+	}
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(store),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/public/v1/integration-settings/integration_1", nil)
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	if store.integrationByIDOrgID != "org_public" || store.integrationByIDID != "integration_1" {
+		t.Fatalf("unexpected integration settings lookup: %#v", store)
+	}
+	var body integration.PublicSettingsResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode integration settings: %v", err)
+	}
+	if body.Output.MaxLength != integration.MockMaxLength || body.Output.Settings != "No additional settings required" || len(body.Output.Tools) != 0 {
+		t.Fatalf("unexpected integration settings body: %#v", body)
+	}
+}
+
+func TestPublicAPIIntegrationSettingsReturnsNotFound(t *testing.T) {
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(&integrationRouteStore{}),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/public/v1/integration-settings/missing", nil)
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotFound, response.Code, response.Body.String())
+	}
+	if strings.TrimSpace(response.Body.String()) != `{"msg":"Integration not found"}` {
+		t.Fatalf("unexpected missing integration body: %q", response.Body.String())
+	}
+}
+
+func TestPublicAPIIntegrationTriggerReturnsToolNotFoundForMock(t *testing.T) {
+	store := &integrationRouteStore{
+		integrationByIDResult: &integration.Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_public",
+			ProviderIdentifier: integration.ProviderMock,
+		},
+	}
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(store),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/public/v1/integration-trigger/integration_1", bytes.NewBufferString(`{"methodName":"missingTool","data":{}}`))
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotFound, response.Code, response.Body.String())
+	}
+	if store.integrationByIDOrgID != "org_public" || store.integrationByIDID != "integration_1" {
+		t.Fatalf("unexpected integration trigger lookup: %#v", store)
+	}
+	if strings.TrimSpace(response.Body.String()) != `{"msg":"Tool not found"}` {
+		t.Fatalf("unexpected trigger body: %q", response.Body.String())
+	}
+}
+
+func TestPublicAPIIntegrationTriggerReturnsMissingIntegration(t *testing.T) {
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(&integrationRouteStore{}),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/public/v1/integration-trigger/missing", bytes.NewBufferString(`{"methodName":"missingTool","data":{}}`))
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotFound, response.Code, response.Body.String())
+	}
+	if strings.TrimSpace(response.Body.String()) != `{"msg":"Integration not found"}` {
+		t.Fatalf("unexpected trigger body: %q", response.Body.String())
 	}
 }
 

@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/email"
 )
 
 func TestServiceInviteBuildsSignedFrontendURL(t *testing.T) {
 	store := &serviceStore{}
-	service := NewService(store, "https://frontend.local/", "postiz-secret")
+	sender := &serviceEmailSender{}
+	service := NewServiceWithEmailSender(store, "https://frontend.local/", "postiz-secret", sender)
 	service.idGen = func(int) (string, error) { return "abc12", nil }
 	service.now = func() time.Time { return time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC) }
 
@@ -40,6 +43,15 @@ func TestServiceInviteBuildsSignedFrontendURL(t *testing.T) {
 	}
 	if sendEmail, ok := claims["sendEmail"].(bool); !ok || !sendEmail {
 		t.Fatalf("unexpected sendEmail claim: %#v", claims["sendEmail"])
+	}
+	if len(sender.messages) != 1 {
+		t.Fatalf("expected one invite email, got %#v", sender.messages)
+	}
+	if sender.messages[0].To != "member@example.com" ||
+		sender.messages[0].Subject != "You have been invited to join an organization" ||
+		!strings.Contains(sender.messages[0].HTML, got.URL) ||
+		!strings.Contains(sender.messages[0].HTML, "The link will expire in 1 hour.") {
+		t.Fatalf("unexpected invite email: %#v", sender.messages[0])
 	}
 }
 
@@ -104,6 +116,19 @@ type serviceStore struct {
 	deleted       UserOrganization
 	deletedOrgID  string
 	deletedUserID string
+}
+
+type serviceEmailSender struct {
+	messages []email.Message
+}
+
+func (s *serviceEmailSender) SendEmail(_ context.Context, message email.Message) error {
+	s.messages = append(s.messages, message)
+	return nil
+}
+
+func (s *serviceEmailSender) HasProvider() bool {
+	return true
 }
 
 func (s *serviceStore) List(_ context.Context, _ string) (TeamResponse, error) {

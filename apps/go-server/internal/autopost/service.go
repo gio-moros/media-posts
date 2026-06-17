@@ -14,20 +14,30 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 var ErrInvalidAutopost = errors.New("invalid autopost")
 
 type Store interface {
 	List(ctx context.Context, orgID string) ([]AutoPost, error)
+	Get(ctx context.Context, id string) (*AutoPost, error)
 	Create(ctx context.Context, orgID string, req SaveRequest) (MutationResult, error)
 	Delete(ctx context.Context, orgID string, id string) (AutoPost, error)
 	ChangeActive(ctx context.Context, orgID string, id string, active bool) (AutoPost, error)
+	UpdateLastURL(ctx context.Context, id string, lastURL string) error
+	ActiveIntegrations(ctx context.Context, orgID string) ([]posts.Integration, error)
 }
 
 type WorkflowController interface {
 	StartAutopost(ctx context.Context, orgID string, id string) error
 	StopAutopost(ctx context.Context, id string) error
+}
+
+type PostCreator interface {
+	CreatePost(ctx context.Context, orgID string, req posts.CreatePostRequest, creationMethod string) ([]posts.CreatePostResult, error)
+	FindSlot(ctx context.Context, orgID string, startDate string) string
 }
 
 type HTTPClient interface {
@@ -37,6 +47,7 @@ type HTTPClient interface {
 type Service struct {
 	store     Store
 	workflows WorkflowController
+	posts     PostCreator
 	client    HTTPClient
 	idGen     func() string
 }
@@ -116,6 +127,10 @@ func NewServiceWithWorkflowController(store Store, workflows WorkflowController)
 	service := NewService(store)
 	service.workflows = workflows
 	return service
+}
+
+func (s *Service) SetPostCreator(postCreator PostCreator) {
+	s.posts = postCreator
 }
 
 func (s *Service) List(ctx context.Context, orgID string) ([]AutoPost, error) {
@@ -217,6 +232,72 @@ func (s *Service) LoadXML(ctx context.Context, target string) SendResponse {
 	}
 }
 
+func (s *Service) RunAutopost(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return ErrInvalidAutopost
+	}
+	if s.posts == nil {
+		return nil
+	}
+
+	row, err := s.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if row == nil || !row.Active {
+		return nil
+	}
+
+	feed := s.LoadXML(ctx, row.URL)
+	if !feed.Success || strings.TrimSpace(feed.URL) == "" || feed.URL == row.LastURL {
+		return nil
+	}
+
+	integrationIDs, err := s.autopostIntegrationIDs(ctx, *row)
+	if err != nil {
+		return err
+	}
+	if len(integrationIDs) == 0 {
+		return nil
+	}
+
+	content := s.autopostContent(*row, feed)
+	if content == "" {
+		return nil
+	}
+
+	inputs := make([]posts.PostInput, 0, len(integrationIDs))
+	for _, integrationID := range integrationIDs {
+		inputs = append(inputs, posts.PostInput{
+			Integration: posts.IntegrationRef{ID: integrationID},
+			Settings: map[string]any{
+				"title":     "",
+				"tags":      []any{},
+				"subreddit": []any{},
+			},
+			Value: []posts.PostContent{{
+				Content: content,
+				Delay:   0,
+				Image:   []posts.MediaInput{},
+			}},
+		})
+	}
+
+	_, err = s.posts.CreatePost(ctx, row.OrganizationID, posts.CreatePostRequest{
+		Type:      "draft",
+		Order:     s.idGen(),
+		ShortLink: false,
+		Date:      s.posts.FindSlot(ctx, row.OrganizationID, ""),
+		Tags:      []posts.TagInput{},
+		Posts:     inputs,
+	}, "AUTOPOST")
+	if err != nil {
+		return err
+	}
+
+	return s.store.UpdateLastURL(ctx, row.ID, feed.URL)
+}
+
 func (s *Service) processCron(ctx context.Context, active bool, orgID string, id string) {
 	if s.workflows == nil {
 		return
@@ -226,6 +307,61 @@ func (s *Service) processCron(ctx context.Context, active bool, orgID string, id
 		return
 	}
 	_ = s.workflows.StopAutopost(ctx, id)
+}
+
+func (s *Service) autopostIntegrationIDs(ctx context.Context, row AutoPost) ([]string, error) {
+	var refs []IntegrationRef
+	if strings.TrimSpace(row.Integrations) != "" {
+		if err := json.Unmarshal([]byte(row.Integrations), &refs); err != nil {
+			return nil, ErrInvalidAutopost
+		}
+	}
+
+	ids := make([]string, 0, len(refs))
+	seen := map[string]struct{}{}
+	for _, ref := range refs {
+		id := strings.TrimSpace(ref.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) > 0 {
+		return ids, nil
+	}
+
+	integrations, err := s.store.ActiveIntegrations(ctx, row.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	for _, integration := range integrations {
+		id := strings.TrimSpace(integration.ID)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Service) autopostContent(row AutoPost, feed SendResponse) string {
+	var description string
+	if row.GenerateContent {
+		description = feed.Description
+	} else if row.Content != nil {
+		description = *row.Content
+	}
+	if strings.TrimSpace(description) == "" {
+		description = feed.Description
+	}
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return ""
+	}
+	return strings.ReplaceAll(description, "\n", "\n\n") + "\n\n" + feed.URL
 }
 
 func marshalIntegrations(rows []IntegrationRef) (string, error) {

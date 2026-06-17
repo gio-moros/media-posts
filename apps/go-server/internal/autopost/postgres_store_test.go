@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 func TestPostgresStoreListAutoposts(t *testing.T) {
@@ -27,6 +28,31 @@ func TestPostgresStoreListAutoposts(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "autopost_1" || got[0].Content == nil || *got[0].Content != "Content" {
 		t.Fatalf("unexpected rows: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreGetAutopost(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, "organizationId", title, content, "onSlot", "syncLast", url, "lastUrl", active, "addPicture", "generateContent", integrations, "deletedAt", "createdAt", "updatedAt" FROM "AutoPost" WHERE id = $1 AND "deletedAt" IS NULL LIMIT 1`)).
+		WithArgs("autopost_1").
+		WillReturnRows(autoPostRows().AddRow("autopost_1", "org_1", "RSS", nil, true, false, "https://example.com/feed.xml", "https://example.com/post", true, false, true, "[]", nil, now, now))
+
+	store := NewPostgresStore(db)
+	got, err := store.Get(context.Background(), "autopost_1")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got == nil || got.ID != "autopost_1" || got.LastURL != "https://example.com/post" {
+		t.Fatalf("unexpected row: %#v", got)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
@@ -72,6 +98,51 @@ SELECT id, active FROM updated UNION ALL SELECT id, active FROM inserted`
 	}
 	if got.ID != "autopost_1" || !got.Active {
 		t.Fatalf("unexpected result: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreUpdateLastURL(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "AutoPost" SET "lastUrl" = $2, "updatedAt" = NOW() WHERE id = $1`)).
+		WithArgs("autopost_1", "https://example.com/new").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	store := NewPostgresStore(db)
+	if err := store.UpdateLastURL(context.Background(), "autopost_1", "https://example.com/new"); err != nil {
+		t.Fatalf("update last URL: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreActiveIntegrations(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, "organizationId", "providerIdentifier", name, COALESCE(picture, '') FROM "Integration" WHERE "organizationId" = $1 AND "deletedAt" IS NULL AND disabled = false AND "providerIdentifier" <> 'reddit' ORDER BY "createdAt" DESC`)).
+		WithArgs("org_1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "organizationId", "providerIdentifier", "name", "picture"}).
+			AddRow("integration_1", "org_1", "mock", "Mock Channel", "/mock.png"))
+
+	store := NewPostgresStore(db)
+	got, err := store.ActiveIntegrations(context.Background(), "org_1")
+	if err != nil {
+		t.Fatalf("active integrations: %v", err)
+	}
+	if len(got) != 1 || got[0] != (posts.Integration{ID: "integration_1", OrganizationID: "org_1", ProviderIdentifier: "mock", Name: "Mock Channel", Picture: "/mock.png"}) {
+		t.Fatalf("unexpected integrations: %#v", got)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)

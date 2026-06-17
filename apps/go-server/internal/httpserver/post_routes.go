@@ -93,18 +93,52 @@ func (p postRoutes) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p postRoutes) generatorDraft(w http.ResponseWriter, r *http.Request) {
-	p.authenticatedAdapterGap(w, r, "post generator draft creation is not implemented in the Go migration yet")
+	authContext, ok := resolveAuthContext(w, r, p.cfg, p.resolver)
+	if !ok {
+		return
+	}
+
+	var req posts.GeneratedDraftRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := p.service.GeneratePostsDraft(r.Context(), authContext.Organization.ID, req); err != nil {
+		writePostError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 func (p postRoutes) generator(w http.ResponseWriter, r *http.Request) {
-	p.authenticatedAdapterGap(w, r, "streaming post generator execution is not implemented in the Go migration yet")
-}
-
-func (p postRoutes) authenticatedAdapterGap(w http.ResponseWriter, r *http.Request, message string) {
-	if _, ok := resolveAuthContext(w, r, p.cfg, p.resolver); !ok {
+	authContext, ok := resolveAuthContext(w, r, p.cfg, p.resolver)
+	if !ok {
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New(message))
+
+	var req posts.GeneratorRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	events, err := p.service.GenerateStream(r.Context(), authContext.Organization.ID, req)
+	if err != nil {
+		writePostError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	encoder := json.NewEncoder(w)
+	flusher, _ := w.(http.Flusher)
+	for _, event := range events {
+		if err := encoder.Encode(event); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
 }
 
 func (p postRoutes) shouldShortlink(w http.ResponseWriter, r *http.Request) {

@@ -2,9 +2,14 @@ package stripehook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/subscriptions"
 )
@@ -21,12 +26,39 @@ func TestServiceAcknowledgesIrrelevantStripeEvents(t *testing.T) {
 	}
 }
 
-func TestServiceReturnsNotImplementedForGitroomMutationEventsWithoutStore(t *testing.T) {
+func TestServiceReturnsFalseForGitroomMutationEventsWithoutStore(t *testing.T) {
 	service := NewService()
 
-	_, err := service.Handle(context.Background(), strings.NewReader(`{"type":"customer.subscription.updated","data":{"object":{"metadata":{"service":"gitroom"}}}}`))
-	if !errors.Is(err, ErrMutationNotImplemented) {
-		t.Fatalf("expected ErrMutationNotImplemented, got %v", err)
+	result, err := service.Handle(context.Background(), strings.NewReader(`{"type":"customer.subscription.updated","data":{"object":{"metadata":{"service":"gitroom"}}}}`))
+	if err != nil {
+		t.Fatalf("handle mutation without store: %v", err)
+	}
+	if result.OK {
+		t.Fatalf("expected ok=false without subscription store, got %#v", result)
+	}
+}
+
+func TestServiceVerifiesStripeSignatureWhenSigningKeyConfigured(t *testing.T) {
+	const secret = "whsec_test"
+	payload := `{"type":"customer.created","data":{"object":{"metadata":{"service":"other"}}}}`
+	service := NewServiceWithSigningKey(secret)
+
+	result, err := service.Handle(context.Background(), strings.NewReader(payload), testStripeSignature(payload, secret, time.Now()))
+	if err != nil {
+		t.Fatalf("handle signed event: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("expected signed event acknowledgement, got %#v", result)
+	}
+
+	if _, err := service.Handle(context.Background(), strings.NewReader(payload), ""); !errors.Is(err, ErrMissingSignature) {
+		t.Fatalf("expected missing signature error, got %v", err)
+	}
+	if _, err := service.Handle(context.Background(), strings.NewReader(payload), testStripeSignature(payload, "wrong", time.Now())); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected invalid signature error, got %v", err)
+	}
+	if _, err := service.Handle(context.Background(), strings.NewReader(payload), testStripeSignature(payload, secret, time.Now().Add(-10*time.Minute))); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected expired signature error, got %v", err)
 	}
 }
 
@@ -163,4 +195,11 @@ func (s *stripeSubscriptionStore) UpdateOrganizationTrialState(_ context.Context
 func (s *stripeSubscriptionStore) DeleteSubscriptionByCustomerID(_ context.Context, customerID string) error {
 	s.deletedCustomerID = customerID
 	return nil
+}
+
+func testStripeSignature(payload string, secret string, timestamp time.Time) string {
+	t := timestamp.Unix()
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(fmt.Sprintf("%d.%s", t, payload)))
+	return fmt.Sprintf("t=%d,v1=%s", t, hex.EncodeToString(mac.Sum(nil)))
 }

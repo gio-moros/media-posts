@@ -9,6 +9,7 @@ import (
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/analytics"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/integration"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/media"
@@ -83,7 +84,7 @@ func RegisterPublicAPIRoutes(mux *http.ServeMux, cfg config.Config, resolver *ac
 	mux.HandleFunc("PUT /public/v1/posts/{id}/release-id", routes.updateReleaseID)
 	mux.HandleFunc("GET /public/v1/analytics/post/{postId}", routes.postAnalytics)
 	mux.HandleFunc("GET /public/v1/analytics/{integration}", routes.integrationAnalytics)
-	mux.HandleFunc("POST /public/v1/integration-trigger/{id}", routes.notImplemented)
+	mux.HandleFunc("POST /public/v1/integration-trigger/{id}", routes.integrationTrigger)
 }
 
 func (p publicAPIRoutes) upload(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +315,8 @@ func (p publicAPIRoutes) integrationsList(w http.ResponseWriter, r *http.Request
 }
 
 func (p publicAPIRoutes) socialURL(w http.ResponseWriter, r *http.Request) {
-	if _, ok := p.resolve(w, r); !ok {
+	authContext, ok := p.resolve(w, r)
+	if !ok {
 		return
 	}
 	provider := r.PathValue("integration")
@@ -322,7 +324,24 @@ func (p publicAPIRoutes) socialURL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"msg": "Integration not allowed"})
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("public API social auth URL generation is not implemented in the Go migration yet"))
+	state, err := authcompat.SignJWT(map[string]any{
+		"organizationId": authContext.Organization.ID,
+		"provider":       provider,
+		"publicApi":      true,
+	}, p.cfg.JWTSecret)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"msg": "Failed to generate auth URL"})
+		return
+	}
+	result, err := p.integrations.SocialAuthURL(provider, integration.SocialAuthURLRequest{
+		Refresh: r.URL.Query().Get("refresh"),
+		State:   state,
+	}, p.cfg.FrontendURL)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"msg": "Failed to generate auth URL"})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (p publicAPIRoutes) notifications(w http.ResponseWriter, r *http.Request) {
@@ -348,17 +367,48 @@ func (p publicAPIRoutes) notifications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p publicAPIRoutes) integrationSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := p.resolve(w, r); !ok {
+	authContext, ok := p.resolve(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"output": map[string]any{
-			"rules":     "",
-			"maxLength": 0,
-			"settings":  map[string]any{},
-			"tools":     []any{},
-		},
-	})
+	result, err := p.integrations.PublicSettings(r.Context(), authContext.Organization.ID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, integration.ErrIntegrationNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"msg": "Integration not found"})
+			return
+		}
+		writeIntegrationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (p publicAPIRoutes) integrationTrigger(w http.ResponseWriter, r *http.Request) {
+	authContext, ok := p.resolve(w, r)
+	if !ok {
+		return
+	}
+
+	var req integration.TriggerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := p.integrations.PublicIntegrationTrigger(r.Context(), authContext.Organization.ID, r.PathValue("id"), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, integration.ErrIntegrationNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"msg": "Integration not found"})
+		case errors.Is(err, integration.ErrProviderNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"msg": "Integration provider not found"})
+		case errors.Is(err, integration.ErrToolNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"msg": "Tool not found"})
+		default:
+			writeIntegrationError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (p publicAPIRoutes) missingContent(w http.ResponseWriter, r *http.Request) {
@@ -438,13 +488,6 @@ func (p publicAPIRoutes) emptyObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
-}
-
-func (p publicAPIRoutes) notImplemented(w http.ResponseWriter, r *http.Request) {
-	if _, ok := p.resolve(w, r); !ok {
-		return
-	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("public API route is not implemented in the Go migration yet"))
 }
 
 func (p publicAPIRoutes) resolve(w http.ResponseWriter, r *http.Request) (account.AuthContext, bool) {

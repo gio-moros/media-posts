@@ -3,6 +3,9 @@ package autopost
 import (
 	"context"
 	"database/sql"
+	"errors"
+
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 type PostgresStore struct {
@@ -21,6 +24,19 @@ func (s *PostgresStore) List(ctx context.Context, orgID string) ([]AutoPost, err
 		return nil, err
 	}
 	return scanAutoPosts(rows)
+}
+
+func (s *PostgresStore) Get(ctx context.Context, id string) (*AutoPost, error) {
+	const query = `SELECT id, "organizationId", title, content, "onSlot", "syncLast", url, "lastUrl", active, "addPicture", "generateContent", integrations, "deletedAt", "createdAt", "updatedAt" FROM "AutoPost" WHERE id = $1 AND "deletedAt" IS NULL LIMIT 1`
+
+	row, err := scanAutoPost(s.db.QueryRowContext(ctx, query, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 func (s *PostgresStore) Create(ctx context.Context, orgID string, req SaveRequest) (MutationResult, error) {
@@ -70,6 +86,40 @@ func (s *PostgresStore) ChangeActive(ctx context.Context, orgID string, id strin
 	const query = `UPDATE "AutoPost" SET active = $3, "updatedAt" = NOW() WHERE id = $1 AND "organizationId" = $2 RETURNING id, "organizationId", title, content, "onSlot", "syncLast", url, "lastUrl", active, "addPicture", "generateContent", integrations, "deletedAt", "createdAt", "updatedAt"`
 
 	return scanAutoPost(s.db.QueryRowContext(ctx, query, id, orgID, active))
+}
+
+func (s *PostgresStore) UpdateLastURL(ctx context.Context, id string, lastURL string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE "AutoPost" SET "lastUrl" = $2, "updatedAt" = NOW() WHERE id = $1`, id, lastURL)
+	return err
+}
+
+func (s *PostgresStore) ActiveIntegrations(ctx context.Context, orgID string) ([]posts.Integration, error) {
+	const query = `SELECT id, "organizationId", "providerIdentifier", name, COALESCE(picture, '') FROM "Integration" WHERE "organizationId" = $1 AND "deletedAt" IS NULL AND disabled = false AND "providerIdentifier" <> 'reddit' ORDER BY "createdAt" DESC`
+
+	rows, err := s.db.QueryContext(ctx, query, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var integrations []posts.Integration
+	for rows.Next() {
+		var integration posts.Integration
+		if err := rows.Scan(
+			&integration.ID,
+			&integration.OrganizationID,
+			&integration.ProviderIdentifier,
+			&integration.Name,
+			&integration.Picture,
+		); err != nil {
+			return nil, err
+		}
+		integrations = append(integrations, integration)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return integrations, nil
 }
 
 func scanAutoPosts(rows *sql.Rows) ([]AutoPost, error) {

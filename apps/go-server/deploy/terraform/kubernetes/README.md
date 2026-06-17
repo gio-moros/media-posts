@@ -39,10 +39,39 @@ CLOUDFLARE_ACCOUNT_ID
 CLOUDFLARE_ACCESS_KEY
 CLOUDFLARE_SECRET_ACCESS_KEY
 CLOUDFLARE_BUCKETNAME
+GITHUB_CLIENT_SECRET
+NEYNAR_SECRET_KEY
+YOUTUBE_CLIENT_SECRET
+POSTIZ_OAUTH_CLIENT_SECRET
+STRIPE_SECRET_KEY
+STRIPE_SIGNING_KEY
+EMAIL_USER
+EMAIL_PASS
+RESEND_API_KEY
+OPENAI_API_KEY
+TELEGRAM_TOKEN
 ```
 
 Set `cloudflare_bucket_url` in `terraform.tfvars` alongside those optional
 secret keys to enable R2 multipart uploads.
+Set `github_client_id`, `youtube_client_id`, or the `postiz_oauth_*` URL/client
+settings when enabling the corresponding auth OAuth buttons. Set
+`NEYNAR_SECRET_KEY` in the runtime secret when enabling Farcaster auth.
+Set `STRIPE_SECRET_KEY` in the runtime secret and `stripe_publishable_key` in
+`terraform.tfvars` when enabling live billing checkout and customer portal
+sessions. Set `STRIPE_SIGNING_KEY` for webhook signature verification.
+Set `email_provider`, `email_from_name`, and `email_from_address` when enabling
+auth activation/password-reset and team invite email delivery. Use
+`RESEND_API_KEY` for `email_provider = "resend"`, or `EMAIL_USER`/`EMAIL_PASS`
+plus SMTP host settings for `email_provider = "nodemailer"`.
+Set `OPENAI_API_KEY` in the runtime secret and `openai_image_model` in
+`terraform.tfvars` when enabling live image generation.
+Set `TELEGRAM_TOKEN` in the runtime secret when enabling live Telegram connect
+update lookups. `telegram_api_base_url` and `moltbook_api_base_url` can be
+overridden in `terraform.tfvars` for staging proxies or provider sandboxes.
+Include the providers you want this Go worker to execute in `worker_task_queues`;
+for example `["mock", "telegram", "moltbook"]` starts separate Temporal
+activity workers for those provider queues.
 
 For development only, set `create_runtime_secret = true` and pass the sensitive
 values through environment variables such as `TF_VAR_database_url`. Terraform
@@ -64,6 +93,10 @@ ClusterIP Service, API HPA, PodDisruptionBudgets, and optional Ingress.
 
 - API readiness uses `GET /health`, which fails when required runtime secrets
   are missing.
+- `worker_task_queues` controls provider activity queues registered by
+  `/app/postiz-worker`. Keep the default `["mock"]` for the local migrated
+  provider path and add queue prefixes such as `x` or `linkedin` only as those
+  provider adapters are ported.
 - The worker has a 120 second termination grace period so Temporal activity
   shutdown can drain cleanly.
 - API HPA is CPU-based by default. For heavier production use, add custom

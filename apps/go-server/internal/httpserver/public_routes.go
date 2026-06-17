@@ -16,12 +16,14 @@ import (
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/publicagent"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/subscriptions"
 )
 
 type publicRoutes struct {
 	cfg             config.Config
 	subscriptionSvc *subscriptions.Service
+	agentSvc        *publicagent.Service
 }
 
 type publicAgentRequest struct {
@@ -49,12 +51,8 @@ var (
 	publicStreamClient             = newPublicStreamHTTPClient()
 )
 
-func RegisterPublicRoutes(mux *http.ServeMux, cfg config.Config, subscriptionService ...*subscriptions.Service) {
-	var service *subscriptions.Service
-	if len(subscriptionService) > 0 {
-		service = subscriptionService[0]
-	}
-	routes := publicRoutes{cfg: cfg, subscriptionSvc: service}
+func RegisterPublicRoutes(mux *http.ServeMux, cfg config.Config, subscriptionService *subscriptions.Service, agentService *publicagent.Service) {
+	routes := publicRoutes{cfg: cfg, subscriptionSvc: subscriptionService, agentSvc: agentService}
 	mux.HandleFunc("POST /public/agent", routes.agent)
 	mux.HandleFunc("POST /public/t", routes.track)
 	mux.HandleFunc("POST /public/modify-subscription", routes.modifySubscription)
@@ -71,7 +69,16 @@ func (p publicRoutes) agent(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("public agent insertion is not implemented in the Go migration yet"))
+	if p.agentSvc == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	result, err := p.agentSvc.NewPost(r.Context(), req.Text)
+	if err != nil {
+		writeTextError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (p publicRoutes) track(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +126,7 @@ func (p publicRoutes) modifySubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if p.subscriptionSvc == nil {
-		writeTextError(w, http.StatusNotImplemented, errors.New("public subscription modification is not implemented in the Go migration yet"))
+		writeJSON(w, http.StatusOK, map[string]bool{"success": false})
 		return
 	}
 	success, err := p.subscriptionSvc.ModifySubscriptionByOrg(r.Context(), publicStringClaim(claims, "orgId"), publicStringClaim(claims, "billing"))

@@ -31,6 +31,7 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/notifications"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/oauthapps"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/publicagent"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/sets"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/settings"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/signatures"
@@ -44,7 +45,7 @@ import (
 
 func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	const secret = "postiz-secret"
-	cfg := config.Config{JWTSecret: secret}
+	cfg := config.Config{JWTSecret: secret, AgentAPIKey: "agent-secret", FrontendURL: "http://frontend.local"}
 	accountStore := &flowAccountStore{}
 	resolver := account.NewContextResolver(account.ContextConfig{JWTSecret: secret}, accountStore)
 	adminStore := &flowAdminStore{}
@@ -81,6 +82,7 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 		}},
 	}
 	setStore := &flowSetStore{}
+	publicAgentStore := &flowPublicAgentStore{}
 	settingsStore := &flowSettingsStore{shortlink: settings.ShortlinkAsk}
 	signatureStore := &flowSignatureStore{}
 	subscriptionIdentifier := "checkout_1"
@@ -111,7 +113,7 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	RegisterAuthRoutes(mux, cfg, account.NewService(account.Config{JWTSecret: secret}, accountStore))
 	RegisterStripeRoutes(mux, stripehook.NewServiceWithSubscriptions(subscriptions.NewService(subscriptionStore)))
 	RegisterEnterpriseRoutes(mux, cfg)
-	RegisterPublicRoutes(mux, cfg, subscriptions.NewService(subscriptionStore))
+	RegisterPublicRoutes(mux, cfg, subscriptions.NewService(subscriptionStore), publicagent.NewService(publicAgentStore))
 	RegisterUserRoutes(mux, cfg, resolver)
 	RegisterAdminRoutes(mux, cfg, resolver, admin.NewService(adminStore))
 	RegisterUserSettingsRoutes(mux, cfg, resolver, users.NewService(userSettingsStore))
@@ -225,6 +227,17 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if publicTrackBody["track"] == "" {
 		t.Fatalf("unexpected public track body: %#v", publicTrackBody)
+	}
+	publicAgent := doJSONRequest(t, handler, http.MethodPost, "/public/agent", "", `{"text":"Public agent training post.","apiKey":"agent-secret"}`)
+	if publicAgent.Code != http.StatusOK {
+		t.Fatalf("public agent: expected 200, got %d with body %q", publicAgent.Code, publicAgent.Body.String())
+	}
+	var publicAgentBody publicagent.Response
+	if err := json.NewDecoder(publicAgent.Body).Decode(&publicAgentBody); err != nil {
+		t.Fatalf("public agent decode: %v", err)
+	}
+	if publicAgentBody.Hook != "Public agent training post." || len(publicAgentStore.rows) != 1 || publicAgentStore.rows[0].Content != "Public agent training post." {
+		t.Fatalf("unexpected public agent body/store: body=%#v rows=%#v", publicAgentBody, publicAgentStore.rows)
 	}
 	restorePublicStreamClient(t, &http.Client{Transport: &fakePublicStreamRoundTripper{
 		responses: []*http.Response{{
@@ -927,6 +940,19 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	if !ok || integrationID == "" {
 		t.Fatalf("expected integration id in connect body: %#v", connected)
 	}
+	extensionRefreshToken, err := authcompat.SignJWT(map[string]any{
+		"integrationId":  integrationID,
+		"organizationId": "org_1",
+		"internalId":     "mock-account",
+		"provider":       integration.ProviderMock,
+	}, secret)
+	if err != nil {
+		t.Fatalf("extension refresh sign: %v", err)
+	}
+	extensionRefreshNonExtension := doJSONRequest(t, handler, http.MethodPost, "/integrations/extension-refresh", "", `{"jwt":"`+extensionRefreshToken+`","cookies":"e30="}`)
+	if extensionRefreshNonExtension.Code != http.StatusBadRequest {
+		t.Fatalf("extension refresh non-extension: expected 400, got %d with body %q", extensionRefreshNonExtension.Code, extensionRefreshNonExtension.Body.String())
+	}
 
 	integrationList := doJSONRequest(t, handler, http.MethodGet, "/integrations/list", token, "")
 	if integrationList.Code != http.StatusOK {
@@ -998,9 +1024,45 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	if activatePlugBody.ID != integrationPlugRows[0].ID {
 		t.Fatalf("unexpected activate plug body: %#v", activatePlugBody)
 	}
+	integrationFunction := doJSONRequest(t, handler, http.MethodPost, "/integrations/function", token, `{"id":"`+integrationID+`","name":"missingTool","data":{}}`)
+	if integrationFunction.Code != http.StatusNotFound {
+		t.Fatalf("integration function: expected 404, got %d with body %q", integrationFunction.Code, integrationFunction.Body.String())
+	}
+	if integrationFunction.Body.String() != "Function not found\n" {
+		t.Fatalf("unexpected integration function body: %q", integrationFunction.Body.String())
+	}
 	socialAuthURL := doJSONRequest(t, handler, http.MethodGet, "/integrations/social/mock", token, "")
-	if socialAuthURL.Code != http.StatusNotImplemented {
-		t.Fatalf("social auth URL: expected 501, got %d with body %q", socialAuthURL.Code, socialAuthURL.Body.String())
+	if socialAuthURL.Code != http.StatusOK {
+		t.Fatalf("social auth URL: expected 200, got %d with body %q", socialAuthURL.Code, socialAuthURL.Body.String())
+	}
+	var socialAuthURLBody integration.SocialAuthURLResponse
+	if err := json.NewDecoder(socialAuthURL.Body).Decode(&socialAuthURLBody); err != nil {
+		t.Fatalf("social auth URL decode: %v", err)
+	}
+	parsedSocialAuthURL, err := url.Parse(socialAuthURLBody.URL)
+	if err != nil {
+		t.Fatalf("social auth URL parse: %v", err)
+	}
+	if parsedSocialAuthURL.Host != "frontend.local" || parsedSocialAuthURL.Path != "/integrations/social/mock" || parsedSocialAuthURL.Query().Get("state") == "" {
+		t.Fatalf("unexpected social auth URL body: %#v", socialAuthURLBody)
+	}
+	socialAuthClaims, err := authcompat.VerifyJWT(parsedSocialAuthURL.Query().Get("state"), secret)
+	if err != nil {
+		t.Fatalf("social auth state verify: %v", err)
+	}
+	if routeStringClaim(socialAuthClaims, "organizationId") != "org_1" || routeStringClaim(socialAuthClaims, "provider") != integration.ProviderMock {
+		t.Fatalf("unexpected social auth state claims: %#v", socialAuthClaims)
+	}
+	noAuthCallback := doJSONRequest(t, handler, http.MethodPost, "/integrations/social-connect/mock", "", `{"state":"`+parsedSocialAuthURL.Query().Get("state")+`","code":"`+parsedSocialAuthURL.Query().Get("code")+`","name":"Callback Channel","internalId":"mock-account","username":"mock.profile"}`)
+	if noAuthCallback.Code != http.StatusOK {
+		t.Fatalf("no-auth social callback: expected 200, got %d with body %q", noAuthCallback.Code, noAuthCallback.Body.String())
+	}
+	var noAuthCallbackBody map[string]any
+	if err := json.NewDecoder(noAuthCallback.Body).Decode(&noAuthCallbackBody); err != nil {
+		t.Fatalf("no-auth social callback decode: %v", err)
+	}
+	if noAuthCallbackBody["id"] != integrationID || noAuthCallbackBody["providerIdentifier"] != integration.ProviderMock {
+		t.Fatalf("unexpected no-auth social callback body: %#v", noAuthCallbackBody)
 	}
 	publicConnected := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/is-connected", "api-key", "")
 	if publicConnected.Code != http.StatusOK {
@@ -1012,6 +1074,28 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if !publicConnectedBody["connected"] {
 		t.Fatalf("unexpected public is-connected body: %#v", publicConnectedBody)
+	}
+	publicSocialAuthURL := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/social/mock", "api-key", "")
+	if publicSocialAuthURL.Code != http.StatusOK {
+		t.Fatalf("public social auth URL: expected 200, got %d with body %q", publicSocialAuthURL.Code, publicSocialAuthURL.Body.String())
+	}
+	var publicSocialAuthURLBody integration.SocialAuthURLResponse
+	if err := json.NewDecoder(publicSocialAuthURL.Body).Decode(&publicSocialAuthURLBody); err != nil {
+		t.Fatalf("public social auth URL decode: %v", err)
+	}
+	parsedPublicSocialAuthURL, err := url.Parse(publicSocialAuthURLBody.URL)
+	if err != nil {
+		t.Fatalf("public social auth URL parse: %v", err)
+	}
+	if parsedPublicSocialAuthURL.Host != "frontend.local" || parsedPublicSocialAuthURL.Path != "/integrations/social/mock" || parsedPublicSocialAuthURL.Query().Get("code") == "" {
+		t.Fatalf("unexpected public social auth URL body: %#v", publicSocialAuthURLBody)
+	}
+	publicSocialAuthClaims, err := authcompat.VerifyJWT(parsedPublicSocialAuthURL.Query().Get("state"), secret)
+	if err != nil {
+		t.Fatalf("public social auth state verify: %v", err)
+	}
+	if routeStringClaim(publicSocialAuthClaims, "organizationId") != "org_1" || routeStringClaim(publicSocialAuthClaims, "provider") != integration.ProviderMock {
+		t.Fatalf("unexpected public social auth state claims: %#v", publicSocialAuthClaims)
 	}
 	publicFindSlot := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/find-slot/"+integrationID, "api-key", "")
 	if publicFindSlot.Code != http.StatusOK {
@@ -1135,6 +1219,28 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	if len(publicIntegrationRows) != 1 || publicIntegrationRows[0].ID != integrationID || publicIntegrationRows[0].Identifier != integration.ProviderMock {
 		t.Fatalf("unexpected public integrations: %#v", publicIntegrationRows)
 	}
+	publicSettings := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/integration-settings/"+integrationID, "api-key", "")
+	if publicSettings.Code != http.StatusOK {
+		t.Fatalf("public integration settings: expected 200, got %d with body %q", publicSettings.Code, publicSettings.Body.String())
+	}
+	var publicSettingsBody integration.PublicSettingsResponse
+	if err := json.NewDecoder(publicSettings.Body).Decode(&publicSettingsBody); err != nil {
+		t.Fatalf("public integration settings decode: %v", err)
+	}
+	if publicSettingsBody.Output.MaxLength != integration.MockMaxLength || publicSettingsBody.Output.Settings != "No additional settings required" {
+		t.Fatalf("unexpected public integration settings: %#v", publicSettingsBody)
+	}
+	publicTrigger := doPublicJSONRequest(t, handler, http.MethodPost, "/public/v1/integration-trigger/"+integrationID, "api-key", `{"methodName":"missingTool","data":{}}`)
+	if publicTrigger.Code != http.StatusNotFound {
+		t.Fatalf("public integration trigger: expected 404, got %d with body %q", publicTrigger.Code, publicTrigger.Body.String())
+	}
+	var publicTriggerBody map[string]string
+	if err := json.NewDecoder(publicTrigger.Body).Decode(&publicTriggerBody); err != nil {
+		t.Fatalf("public integration trigger decode: %v", err)
+	}
+	if publicTriggerBody["msg"] != "Tool not found" {
+		t.Fatalf("unexpected public integration trigger: %#v", publicTriggerBody)
+	}
 	publicNotifications := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/notifications?page=0", "api-key", "")
 	if publicNotifications.Code != http.StatusOK {
 		t.Fatalf("public notifications: expected 200, got %d with body %q", publicNotifications.Code, publicNotifications.Body.String())
@@ -1206,15 +1312,55 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 		t.Fatalf("unexpected public uploaded media: %#v", publicUploadedMedia)
 	}
 
+	generatedImage := doJSONRequest(t, handler, http.MethodPost, "/media/generate-image", token, `{"prompt":"Launch image"}`)
+	if generatedImage.Code != http.StatusOK {
+		t.Fatalf("generate image: expected 200, got %d with body %q", generatedImage.Code, generatedImage.Body.String())
+	}
+	var generatedImageBody postizmedia.GenerateImageResponse
+	if err := json.NewDecoder(generatedImage.Body).Decode(&generatedImageBody); err != nil {
+		t.Fatalf("generate image decode: %v", err)
+	}
+	if !strings.HasPrefix(generatedImageBody.Output, "data:image/png;base64,") {
+		t.Fatalf("unexpected generated image body: %#v", generatedImageBody)
+	}
+
+	generatedImageWithPrompt := doJSONRequest(t, handler, http.MethodPost, "/media/generate-image-with-prompt", token, `{"prompt":"Launch image"}`)
+	if generatedImageWithPrompt.Code != http.StatusOK {
+		t.Fatalf("generate image with prompt: expected 200, got %d with body %q", generatedImageWithPrompt.Code, generatedImageWithPrompt.Body.String())
+	}
+	var generatedImageMedia postizmedia.Media
+	if err := json.NewDecoder(generatedImageWithPrompt.Body).Decode(&generatedImageMedia); err != nil {
+		t.Fatalf("generate image with prompt decode: %v", err)
+	}
+	if generatedImageMedia.ID == "" || generatedImageMedia.Path == "" {
+		t.Fatalf("unexpected generated image media: %#v", generatedImageMedia)
+	}
+
 	imageJSON := `{"id":"` + uploadedMedia.ID + `","path":"` + uploadedMedia.Path + `"}`
 	postPayload := `{"type":"schedule","date":"2026-06-17T10:00:00","shortLink":false,"tags":[],"posts":[{"integration":{"id":"` + integrationID + `"},"settings":{"__type":"mock"},"value":[{"content":"Hello from the Go migration","image":[` + imageJSON + `]}]}]}`
 	valid := doJSONRequest(t, handler, http.MethodPost, "/posts/valid", token, `{"posts":[{"integration":{"id":"`+integrationID+`"},"settings":{"__type":"mock"},"value":[{"content":"Hello from the Go migration","image":[`+imageJSON+`]}]}]}`)
 	if valid.Code != http.StatusOK {
 		t.Fatalf("valid: expected 200, got %d with body %q", valid.Code, valid.Body.String())
 	}
-	generator := doJSONRequest(t, handler, http.MethodPost, "/posts/generator", token, `{"topic":"launch"}`)
-	if generator.Code != http.StatusNotImplemented {
-		t.Fatalf("generator: expected 501, got %d with body %q", generator.Code, generator.Body.String())
+	generator := doJSONRequest(t, handler, http.MethodPost, "/posts/generator", token, `{"research":"Launch notes need a useful social summary. Include one clear lesson.","format":"thread_short","tone":"personal","isPicture":false}`)
+	if generator.Code != http.StatusOK {
+		t.Fatalf("generator: expected 200, got %d with body %q", generator.Code, generator.Body.String())
+	}
+	generatorLines := strings.Split(strings.TrimSpace(generator.Body.String()), "\n")
+	if len(generatorLines) < 2 {
+		t.Fatalf("expected generator stream events, got %q", generator.Body.String())
+	}
+	var generatorFinal struct {
+		Name string `json:"name"`
+		Data struct {
+			Output posts.GeneratorOutput `json:"output"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(generatorLines[len(generatorLines)-1]), &generatorFinal); err != nil {
+		t.Fatalf("generator final decode: %v", err)
+	}
+	if generatorFinal.Name != "post-time" || generatorFinal.Data.Output.Hook == "" || len(generatorFinal.Data.Output.Content) < 2 {
+		t.Fatalf("unexpected generator final event: %#v", generatorFinal)
 	}
 
 	create := doJSONRequest(t, handler, http.MethodPost, "/posts", token, postPayload)
@@ -1379,6 +1525,20 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if postListAfterDelete.Total != 0 || len(postListAfterDelete.Posts) != 0 {
 		t.Fatalf("expected deleted post to be absent, got %#v", postListAfterDelete)
+	}
+
+	generatedBefore := len(postStore.posts)
+	generatedDraft := doJSONRequest(t, handler, http.MethodPost, "/posts/generator/draft", token, `{"week":25,"year":2026,"postId":"source_post_1","posts":[{"list":[{"post":"Generated draft from local agent fallback"}]}]}`)
+	if generatedDraft.Code != http.StatusOK {
+		t.Fatalf("generated draft: expected 200, got %d with body %q", generatedDraft.Code, generatedDraft.Body.String())
+	}
+	if len(postStore.posts) != generatedBefore+2 {
+		t.Fatalf("expected generated draft thread to append two posts, before=%d after=%d", generatedBefore, len(postStore.posts))
+	}
+	generatedRoot := postStore.posts[generatedBefore]
+	generatedTail := postStore.posts[generatedBefore+1]
+	if generatedRoot.State != posts.StateDraft || generatedRoot.Content != "Generated draft from local agent fallback" || generatedTail.ParentPostID != generatedRoot.ID {
+		t.Fatalf("unexpected generated draft rows: root=%#v tail=%#v", generatedRoot, generatedTail)
 	}
 
 	createAnnouncement := doJSONRequest(t, handler, http.MethodPost, "/announcements", token, `{"title":"Maintenance","description":"Scheduled maintenance","color":"WARNING"}`)
@@ -1656,6 +1816,16 @@ func (s *flowNotificationStore) UpdateLastRead(_ context.Context, _ string, _ ti
 	return nil
 }
 
+type flowPublicAgentStore struct {
+	rows []publicagent.PopularPost
+}
+
+func (s *flowPublicAgentStore) CreatePopularPost(_ context.Context, post publicagent.PopularPost) (publicagent.PopularPost, error) {
+	post.ID = "popular_1"
+	s.rows = append(s.rows, post)
+	return post, nil
+}
+
 type flowUserSettingsStore struct {
 	personal        users.Personal
 	email           users.EmailNotifications
@@ -1803,6 +1973,15 @@ func (s *flowAutopostStore) List(_ context.Context, orgID string) ([]autopost.Au
 	return result, nil
 }
 
+func (s *flowAutopostStore) Get(_ context.Context, id string) (*autopost.AutoPost, error) {
+	for _, row := range s.rows {
+		if row.ID == id && row.DeletedAt == nil {
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *flowAutopostStore) Create(_ context.Context, orgID string, req autopost.SaveRequest) (autopost.MutationResult, error) {
 	id := req.ID
 	if id == "" {
@@ -1859,6 +2038,23 @@ func (s *flowAutopostStore) ChangeActive(_ context.Context, orgID string, id str
 		}
 	}
 	return autopost.AutoPost{}, nil
+}
+
+func (s *flowAutopostStore) UpdateLastURL(_ context.Context, id string, lastURL string) error {
+	for index := range s.rows {
+		if s.rows[index].ID == id {
+			s.rows[index].LastURL = lastURL
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *flowAutopostStore) ActiveIntegrations(_ context.Context, orgID string) ([]posts.Integration, error) {
+	if orgID == "org_1" {
+		return []posts.Integration{{ID: "integration_1", OrganizationID: "org_1", ProviderIdentifier: "mock", Name: "Mock Channel"}}, nil
+	}
+	return nil, nil
 }
 
 type flowApprovedAppsStore struct {
@@ -2389,6 +2585,10 @@ func (s *flowAccountStore) FindLocalUserByEmail(_ context.Context, email string)
 	}, nil
 }
 
+func (s *flowAccountStore) FindProviderUserByProviderID(_ context.Context, _ string, _ string) (*account.User, error) {
+	return nil, nil
+}
+
 func (s *flowAccountStore) ActivateUser(_ context.Context, id string) error {
 	s.activatedUserID = id
 	return nil
@@ -2412,6 +2612,19 @@ func (s *flowAccountStore) CreateLocalOrganizationAndUser(_ context.Context, cre
 			Email:        create.Email,
 			ProviderName: account.ProviderLocal,
 			Activated:    create.Activated,
+		},
+	}, nil
+}
+
+func (s *flowAccountStore) CreateProviderOrganizationAndUser(_ context.Context, create account.CreateProviderOrgUser) (account.CreatedOrgUser, error) {
+	return account.CreatedOrgUser{
+		OrganizationID: "org_created",
+		User: account.User{
+			ID:           "user_created",
+			Email:        create.Email,
+			ProviderName: create.Provider,
+			ProviderID:   create.ProviderID,
+			Activated:    true,
 		},
 	}, nil
 }
@@ -2562,6 +2775,15 @@ func (s *flowIntegrationStore) ListByOrganization(_ context.Context, orgID strin
 		}
 	}
 	return rows, nil
+}
+
+func (s *flowIntegrationStore) IntegrationByID(_ context.Context, orgID string, id string) (*integration.Integration, error) {
+	for index := range s.integrations {
+		if s.integrations[index].OrganizationID == orgID && s.integrations[index].ID == id {
+			return &s.integrations[index], nil
+		}
+	}
+	return nil, nil
 }
 
 func (s *flowIntegrationStore) IntegrationForOrder(_ context.Context, id string, _ string, _ string, orgID string) (*integration.OrderIntegration, error) {
@@ -2824,6 +3046,24 @@ func (s *flowPostStore) IntegrationByID(_ context.Context, orgID string, integra
 		}
 	}
 	return nil, nil
+}
+
+func (s *flowPostStore) ActiveIntegrations(_ context.Context, orgID string) ([]posts.Integration, error) {
+	var rows []posts.Integration
+	for _, row := range s.integrations.integrations {
+		if row.OrganizationID == orgID && !row.Disabled && row.ProviderIdentifier != "reddit" {
+			rows = append(rows, posts.Integration{
+				ID:                 row.ID,
+				OrganizationID:     row.OrganizationID,
+				ProviderIdentifier: row.ProviderIdentifier,
+				Name:               row.Name,
+				Picture:            row.Picture,
+				Profile:            row.Profile,
+				Type:               row.Type,
+			})
+		}
+	}
+	return rows, nil
 }
 
 func (s *flowPostStore) UpsertPost(_ context.Context, req posts.UpsertPost) (posts.PostRow, error) {

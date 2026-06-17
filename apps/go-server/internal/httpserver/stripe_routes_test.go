@@ -2,11 +2,16 @@ package httpserver
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/stripehook"
@@ -32,15 +37,44 @@ func TestStripeRouteAcknowledgesIrrelevantEvents(t *testing.T) {
 	}
 }
 
-func TestStripeRouteReturnsNotImplementedForMutationEvents(t *testing.T) {
+func TestStripeRouteReturnsFalseForMutationEventsWithoutSubscriptionStore(t *testing.T) {
 	handler := stripeRoutesTestHandler()
 
 	request := httptest.NewRequest(http.MethodPost, "/stripe/", strings.NewReader(`{"type":"customer.subscription.created","data":{"object":{"metadata":{"service":"gitroom"}}}}`))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusNotImplemented {
-		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotImplemented, response.Code, response.Body.String())
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	var body stripehook.Response
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.OK {
+		t.Fatalf("expected ok=false without subscription store, got %#v", body)
+	}
+}
+
+func TestStripeRouteVerifiesSignatureWhenSigningKeyConfigured(t *testing.T) {
+	const secret = "whsec_route"
+	payload := `{"type":"customer.created","data":{"object":{"metadata":{"service":"other"}}}}`
+	handler := stripeRoutesTestHandler(stripehook.NewServiceWithSigningKey(secret))
+
+	request := httptest.NewRequest(http.MethodPost, "/stripe", strings.NewReader(payload))
+	request.Header.Set("Stripe-Signature", routeStripeSignature(payload, secret, time.Now()))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("signed: expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+
+	bad := httptest.NewRequest(http.MethodPost, "/stripe", strings.NewReader(payload))
+	bad.Header.Set("Stripe-Signature", routeStripeSignature(payload, "wrong", time.Now()))
+	badResponse := httptest.NewRecorder()
+	handler.ServeHTTP(badResponse, bad)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("bad signature: expected status %d, got %d with body %q", http.StatusBadRequest, badResponse.Code, badResponse.Body.String())
 	}
 }
 
@@ -127,4 +161,11 @@ func (s *stripeRouteSubscriptionStore) UpdateOrganizationTrialState(_ context.Co
 
 func (s *stripeRouteSubscriptionStore) DeleteSubscriptionByCustomerID(_ context.Context, _ string) error {
 	return nil
+}
+
+func routeStripeSignature(payload string, secret string, timestamp time.Time) string {
+	t := timestamp.Unix()
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(fmt.Sprintf("%d.%s", t, payload)))
+	return fmt.Sprintf("t=%d,v1=%s", t, hex.EncodeToString(mac.Sum(nil)))
 }

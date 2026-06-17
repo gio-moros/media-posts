@@ -46,6 +46,19 @@ func (s *PostgresStore) ListByOrganization(ctx context.Context, orgID string) ([
 	return integrations, nil
 }
 
+func (s *PostgresStore) IntegrationByID(ctx context.Context, orgID string, id string) (*Integration, error) {
+	const query = `SELECT i.id, i."internalId", i."organizationId", i.name, COALESCE(i.picture, ''), i."providerIdentifier", i.type, i.token, i.disabled, COALESCE(i."refreshToken", ''), COALESCE(i.profile, ''), i."inBetweenSteps", i."refreshNeeded", i."postingTimes", COALESCE(i."additionalSettings", '[]'), COALESCE(c.id, ''), COALESCE(c.name, '') FROM "Integration" i LEFT JOIN "Customer" c ON c.id = i."customerId" AND c."deletedAt" IS NULL WHERE i."organizationId" = $1 AND i.id = $2 AND i."deletedAt" IS NULL LIMIT 1`
+
+	row, err := scanIntegration(s.db.QueryRowContext(ctx, query, orgID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 func (s *PostgresStore) UpsertIntegration(ctx context.Context, req UpsertIntegration) (Integration, error) {
 	const query = `INSERT INTO "Integration" (id, "internalId", "organizationId", name, picture, "providerIdentifier", type, token, disabled, "refreshToken", profile, "inBetweenSteps", "refreshNeeded", "postingTimes", "rootInternalId", "additionalSettings", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, false, $9, $10, $11, false, $12, $2, $13, NOW(), NOW()) ON CONFLICT ("organizationId", "internalId") DO UPDATE SET type = EXCLUDED.type, name = EXCLUDED.name, picture = COALESCE(EXCLUDED.picture, "Integration".picture), "providerIdentifier" = EXCLUDED."providerIdentifier", token = EXCLUDED.token, "refreshToken" = EXCLUDED."refreshToken", profile = EXCLUDED.profile, "inBetweenSteps" = EXCLUDED."inBetweenSteps", "refreshNeeded" = false, "additionalSettings" = EXCLUDED."additionalSettings", "deletedAt" = NULL, "updatedAt" = NOW() RETURNING id, "internalId", "organizationId", name, COALESCE(picture, ''), "providerIdentifier", type, token, disabled, COALESCE("refreshToken", ''), COALESCE(profile, ''), "inBetweenSteps", "refreshNeeded", "postingTimes", COALESCE("additionalSettings", '[]'), '', ''`
 
@@ -88,6 +101,54 @@ func (s *PostgresStore) IntegrationForOrder(ctx context.Context, id string, orde
 		return nil, err
 	}
 	return &result, nil
+}
+
+func (s *PostgresStore) SaveProviderPage(ctx context.Context, orgID string, integrationID string, page ProviderPageInformation) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	targetID := integrationID
+	var existingID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM "Integration" WHERE "organizationId" = $1 AND "internalId" = $2 LIMIT 1`, orgID, page.ID).Scan(&existingID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if existingID != "" && existingID != integrationID {
+		if _, err := tx.ExecContext(ctx, `UPDATE "Post" SET "deletedAt" = NOW(), "updatedAt" = NOW() WHERE "organizationId" = $1 AND "integrationId" = $2 AND "deletedAt" IS NULL`, orgID, integrationID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE "Integration" SET "internalId" = $3, "deletedAt" = NOW(), "updatedAt" = NOW() WHERE id = $1 AND "organizationId" = $2`, integrationID, orgID, "deleted_"+page.ID+"_"+s.idGenerator()); err != nil {
+			return err
+		}
+		targetID = existingID
+	}
+
+	result, err := tx.ExecContext(
+		ctx,
+		`UPDATE "Integration" SET picture = NULLIF($3, ''), "internalId" = $4, name = $5, "inBetweenSteps" = false, token = $6, profile = $7, disabled = false, "deletedAt" = NULL, "updatedAt" = NOW() WHERE id = $1 AND "organizationId" = $2`,
+		targetID,
+		orgID,
+		page.Picture,
+		page.ID,
+		page.Name,
+		page.AccessToken,
+		page.Username,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrIntegrationNotFound
+	}
+
+	return tx.Commit()
 }
 
 func (s *PostgresStore) ProviderIdentifier(ctx context.Context, orgID string, id string) (string, error) {

@@ -152,6 +152,43 @@ func TestMediaInformationAndDeleteUseAuthContext(t *testing.T) {
 	}
 }
 
+func TestMediaGenerateImageRoutesReturnDataURLAndSavedMedia(t *testing.T) {
+	const secret = "postiz-secret"
+	store := &mediaRouteStore{}
+	handler := mediaRoutesTestHandler(config.Config{JWTSecret: secret}, integrationRouteResolver(secret), media.NewService(store, t.TempDir(), "http://frontend.local", ""))
+	token := mustRouteJWT(t, secret, "user_1")
+
+	generate := httptest.NewRequest(http.MethodPost, "/media/generate-image", strings.NewReader(`{"prompt":"launch image"}`))
+	generate.Header.Set("auth", token)
+	generateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(generateResponse, generate)
+	if generateResponse.Code != http.StatusOK {
+		t.Fatalf("generate image: expected status %d, got %d with body %q", http.StatusOK, generateResponse.Code, generateResponse.Body.String())
+	}
+	var generated media.GenerateImageResponse
+	if err := json.NewDecoder(generateResponse.Body).Decode(&generated); err != nil {
+		t.Fatalf("generate image decode: %v", err)
+	}
+	if !strings.HasPrefix(generated.Output, "data:image/png;base64,") {
+		t.Fatalf("expected data URL image output, got %#v", generated)
+	}
+
+	withPrompt := httptest.NewRequest(http.MethodPost, "/media/generate-image-with-prompt", strings.NewReader(`{"prompt":"launch image"}`))
+	withPrompt.Header.Set("auth", token)
+	withPromptResponse := httptest.NewRecorder()
+	handler.ServeHTTP(withPromptResponse, withPrompt)
+	if withPromptResponse.Code != http.StatusOK {
+		t.Fatalf("generate image with prompt: expected status %d, got %d with body %q", http.StatusOK, withPromptResponse.Code, withPromptResponse.Body.String())
+	}
+	var saved media.Media
+	if err := json.NewDecoder(withPromptResponse.Body).Decode(&saved); err != nil {
+		t.Fatalf("generate image with prompt decode: %v", err)
+	}
+	if saved.ID != "media_1" || store.savedOrgID != "org_1" || !strings.HasSuffix(store.savedName, ".png") || !strings.HasPrefix(store.savedPath, "http://frontend.local/uploads/") {
+		t.Fatalf("unexpected generated media saved=%#v store=%#v", saved, store)
+	}
+}
+
 func TestMediaMultipartRoutesUseClientAndSaveOnComplete(t *testing.T) {
 	const secret = "postiz-secret"
 	store := &mediaRouteStore{}

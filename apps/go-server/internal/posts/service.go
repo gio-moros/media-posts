@@ -29,6 +29,7 @@ var (
 
 type Store interface {
 	IntegrationByID(ctx context.Context, orgID string, integrationID string) (*Integration, error)
+	ActiveIntegrations(ctx context.Context, orgID string) ([]Integration, error)
 	UpsertPost(ctx context.Context, req UpsertPost) (PostRow, error)
 	CalendarPosts(ctx context.Context, orgID string, query CalendarQuery) ([]PostRow, error)
 	ListPosts(ctx context.Context, orgID string, query ListQuery) (ListResult, error)
@@ -160,6 +161,51 @@ type SeparatePostsRequest struct {
 
 type SeparatePostsResponse struct {
 	Posts []string `json:"posts"`
+}
+
+type GeneratorRequest struct {
+	Research  string `json:"research"`
+	IsPicture bool   `json:"isPicture"`
+	Format    string `json:"format"`
+	Tone      string `json:"tone"`
+}
+
+type GeneratorEvent struct {
+	Name string             `json:"name"`
+	Data GeneratorEventData `json:"data"`
+}
+
+type GeneratorEventData struct {
+	Output any `json:"output"`
+}
+
+type GeneratorOutput struct {
+	Hook    string                   `json:"hook"`
+	Content []GeneratorOutputContent `json:"content"`
+	Date    string                   `json:"date"`
+}
+
+type GeneratorOutputContent struct {
+	Content string      `json:"content"`
+	Website string      `json:"website,omitempty"`
+	Prompt  string      `json:"prompt,omitempty"`
+	Image   *MediaInput `json:"image,omitempty"`
+}
+
+type GeneratedDraftRequest struct {
+	Posts  []GeneratedPostGroup `json:"posts"`
+	Week   int                  `json:"week"`
+	Year   int                  `json:"year"`
+	URL    string               `json:"url"`
+	PostID string               `json:"postId"`
+}
+
+type GeneratedPostGroup struct {
+	List []GeneratedPostContent `json:"list"`
+}
+
+type GeneratedPostContent struct {
+	Post string `json:"post"`
 }
 
 type ValidationItem struct {
@@ -512,6 +558,74 @@ func (s *Service) CreatePost(ctx context.Context, orgID string, req CreatePostRe
 	return results, nil
 }
 
+func (s *Service) GeneratePostsDraft(ctx context.Context, orgID string, req GeneratedDraftRequest) error {
+	if len(req.Posts) == 0 || req.Week <= 0 || req.Year <= 0 {
+		return ErrInvalidPost
+	}
+
+	integrations, err := s.store.ActiveIntegrations(ctx, orgID)
+	if err != nil {
+		return err
+	}
+
+	source := strings.TrimSpace(req.PostID)
+	if source == "" {
+		source = strings.TrimSpace(req.URL)
+	}
+
+	for integrationIndex, integration := range integrations {
+		if integration.ProviderIdentifier == "reddit" {
+			continue
+		}
+		for postIndex, generated := range req.Posts {
+			if len(generated.List) == 0 {
+				return ErrInvalidPost
+			}
+
+			values := make([]PostContent, 0, len(generated.List)+1)
+			for _, item := range generated.List {
+				values = append(values, PostContent{
+					Content: item.Post,
+					Delay:   0,
+					Image:   []MediaInput{},
+				})
+			}
+			values = append(values, PostContent{
+				Content: "Check out the full story here:\n" + source,
+				Delay:   0,
+				Image:   []MediaInput{},
+			})
+
+			date := s.generatedDraftDate(req.Year, req.Week, integrationIndex, postIndex)
+			_, err := s.CreatePost(ctx, orgID, CreatePostRequest{
+				Type:      "draft",
+				Date:      date.Format("2006-01-02T15:04:05"),
+				Order:     "",
+				ShortLink: false,
+				Tags:      []TagInput{},
+				Posts: []PostInput{
+					{
+						Group:       s.groupGenerator(),
+						Integration: IntegrationRef{ID: integration.ID},
+						Settings: map[string]any{
+							"__type":    integration.ProviderIdentifier,
+							"title":     "",
+							"tags":      []any{},
+							"subreddit": []any{},
+						},
+						Value: values,
+					},
+				},
+			}, CreationMethodWeb)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 func (s *Service) integrationsForPosts(ctx context.Context, orgID string, inputs []PostInput) (map[string]Integration, error) {
 	integrations := make(map[string]Integration, len(inputs))
 	for _, input := range inputs {
@@ -584,6 +698,198 @@ func (s *Service) OldPosts(ctx context.Context, orgID string, date string) ([]Po
 
 func (s *Service) FindSlot(_ context.Context, _ string, _ string) string {
 	return s.now().UTC().Truncate(time.Hour).Add(time.Hour).Format("2006-01-02T15:04:00")
+}
+
+func (s *Service) GenerateStream(ctx context.Context, orgID string, req GeneratorRequest) ([]GeneratorEvent, error) {
+	output := s.localGeneratorOutput(ctx, orgID, req)
+	steps := []string{
+		"agent",
+		"research",
+		"find-category",
+		"find-topic",
+		"find-popular-posts",
+		"generate-hook",
+		"generate-content",
+	}
+	if req.IsPicture {
+		steps = append(steps, "generate-picture", "upload-pictures")
+	}
+	steps = append(steps, "post-time")
+
+	events := make([]GeneratorEvent, 0, len(steps))
+	for _, step := range steps {
+		event := GeneratorEvent{
+			Name: step,
+			Data: GeneratorEventData{
+				Output: map[string]any{},
+			},
+		}
+		if step == "post-time" {
+			event.Data.Output = output
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+func (s *Service) localGeneratorOutput(ctx context.Context, orgID string, req GeneratorRequest) GeneratorOutput {
+	research := normalizeWhitespace(req.Research)
+	if research == "" {
+		research = "Plan a clear social media update"
+	}
+
+	hookSubject := trimToWords(research, 12)
+	if hookSubject == "" {
+		hookSubject = "this update"
+	}
+	hook := "A practical update on " + strings.TrimSuffix(hookSubject, ".") + "."
+	if req.Tone == "personal" {
+		hook = "Here is what stands out about " + strings.TrimSuffix(hookSubject, ".") + "."
+	}
+
+	content := generatorContent(research, req)
+	if len(content) == 0 {
+		content = []GeneratorOutputContent{{Content: research}}
+	}
+
+	return GeneratorOutput{
+		Hook:    hook,
+		Content: content,
+		Date:    s.FindSlot(ctx, orgID, ""),
+	}
+}
+
+func generatorContent(research string, req GeneratorRequest) []GeneratorOutputContent {
+	switch req.Format {
+	case "thread_short", "thread_long":
+		parts := splitGeneratorThread(research, req.Format == "thread_long")
+		output := make([]GeneratorOutputContent, 0, len(parts))
+		for _, part := range parts {
+			output = append(output, generatorContentItem(part, req.IsPicture))
+		}
+		return output
+	case "one_long":
+		return []GeneratorOutputContent{generatorContentItem(longGeneratorContent(research, req.Tone), req.IsPicture)}
+	default:
+		return []GeneratorOutputContent{generatorContentItem(shortGeneratorContent(research, req.Tone), req.IsPicture)}
+	}
+}
+
+func generatorContentItem(content string, isPicture bool) GeneratorOutputContent {
+	item := GeneratorOutputContent{Content: strings.TrimSpace(content)}
+	if isPicture {
+		item.Prompt = "Clean editorial social media image about " + trimToWords(content, 12)
+	}
+	return item
+}
+
+func shortGeneratorContent(research string, tone string) string {
+	prefix := "Use this to make the next step concrete: "
+	if tone == "company" {
+		prefix = "Use this update to make the next step concrete: "
+	}
+	return trimToRunes(prefix+strings.TrimSuffix(research, "."), 220)
+}
+
+func longGeneratorContent(research string, tone string) string {
+	lead := "The main point is straightforward: "
+	if tone == "company" {
+		lead = "The main point for the team is straightforward: "
+	}
+	return lead + strings.TrimSuffix(research, ".") + ".\n\nTurn it into one clear action, one useful lesson, and one reason to keep following the work."
+}
+
+func splitGeneratorThread(research string, long bool) []string {
+	sentences := splitSentences(research)
+	if len(sentences) < 2 {
+		chunkSize := 160
+		if long {
+			chunkSize = 260
+		}
+		sentences = splitByWords(research, chunkSize)
+	}
+	if len(sentences) < 2 {
+		sentences = []string{
+			research,
+			"What matters now is turning that idea into a clear next step.",
+		}
+	}
+	if len(sentences) > 5 {
+		sentences = sentences[:5]
+	}
+
+	output := make([]string, 0, len(sentences))
+	for index, sentence := range sentences {
+		text := strings.TrimSpace(sentence)
+		if text == "" {
+			continue
+		}
+		if long {
+			text = fmt.Sprintf("%d. %s", index+1, strings.TrimSuffix(text, ".")+".")
+		}
+		output = append(output, text)
+	}
+	return output
+}
+
+func splitSentences(value string) []string {
+	var result []string
+	start := 0
+	for index, char := range value {
+		if char != '.' && char != '!' && char != '?' {
+			continue
+		}
+		part := strings.TrimSpace(value[start : index+1])
+		if part != "" {
+			result = append(result, part)
+		}
+		start = index + 1
+	}
+	if tail := strings.TrimSpace(value[start:]); tail != "" {
+		result = append(result, tail)
+	}
+	return result
+}
+
+func splitByWords(value string, maxRunes int) []string {
+	words := strings.Fields(value)
+	var result []string
+	var current []string
+	currentLen := 0
+	for _, word := range words {
+		wordLen := len([]rune(word))
+		if len(current) > 0 && currentLen+wordLen+1 > maxRunes {
+			result = append(result, strings.Join(current, " "))
+			current = nil
+			currentLen = 0
+		}
+		current = append(current, word)
+		currentLen += wordLen + 1
+	}
+	if len(current) > 0 {
+		result = append(result, strings.Join(current, " "))
+	}
+	return result
+}
+
+func trimToWords(value string, maxWords int) string {
+	words := strings.Fields(normalizeWhitespace(value))
+	if len(words) > maxWords {
+		words = words[:maxWords]
+	}
+	return strings.Join(words, " ")
+}
+
+func trimToRunes(value string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(value))
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "."
+}
+
+func normalizeWhitespace(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 func (s *Service) GetByGroup(ctx context.Context, orgID string, group string) (DetailResponse, error) {
@@ -828,6 +1134,25 @@ func (s *Service) SeparatePosts(content string, maxLen int) SeparatePostsRespons
 		posts = append(posts, splitTextByLimit(line, maxLen)...)
 	}
 	return SeparatePostsResponse{Posts: posts}
+}
+
+func (s *Service) generatedDraftDate(year int, week int, integrationIndex int, postIndex int) time.Time {
+	start := isoWeekStart(year, week)
+	date := start.AddDate(0, 0, postIndex%7).
+		Add(time.Duration(10+((integrationIndex+postIndex)%10)) * time.Hour)
+	if !date.Before(s.now().UTC()) {
+		return date
+	}
+	return s.now().UTC().Truncate(time.Hour).Add(time.Duration(1+postIndex+integrationIndex) * time.Hour)
+}
+
+func isoWeekStart(year int, week int) time.Time {
+	jan4 := time.Date(year, time.January, 4, 0, 0, 0, 0, time.UTC)
+	weekday := int(jan4.Weekday())
+	if weekday == 0 {
+		weekday = 7
+	}
+	return jan4.AddDate(0, 0, -weekday+1).AddDate(0, 0, (week-1)*7)
 }
 
 func postInputEmpty(input PostInput) bool {

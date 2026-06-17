@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
@@ -166,17 +167,55 @@ func TestIntegrationSocialConnectMockCreatesSafeIntegrationResponse(t *testing.T
 
 func TestIntegrationNoAuthCompatibilityRoutesExposeAdapterGaps(t *testing.T) {
 	const secret = "postiz-secret"
+	store := &integrationRouteStore{
+		upsertResult: integration.Integration{
+			ID:                 "integration_1",
+			InternalID:         "callback-account",
+			OrganizationID:     "org_1",
+			Name:               "Callback Channel",
+			ProviderIdentifier: integration.ProviderMock,
+			Type:               "social",
+			Token:              "mock-token",
+			Profile:            "callback.profile",
+			PostingTimes:       integration.DefaultPostingTimes,
+			AdditionalSettings: "[]",
+		},
+	}
 	handler := integrationRoutesTestHandler(
 		config.Config{JWTSecret: secret},
 		integrationRouteResolver(secret),
-		integration.NewService(&integrationRouteStore{}),
+		integration.NewService(store),
 	)
 
-	callback := httptest.NewRequest(http.MethodPost, "/integrations/social-connect/mock", bytes.NewBufferString(`{"state":"state_1","code":"code"}`))
+	state, err := authcompat.SignJWT(map[string]any{
+		"organizationId": "org_1",
+		"provider":       integration.ProviderMock,
+	}, secret)
+	if err != nil {
+		t.Fatalf("sign callback state: %v", err)
+	}
+	callback := httptest.NewRequest(http.MethodPost, "/integrations/social-connect/mock", bytes.NewBufferString(`{"state":"`+state+`","code":"local-mock-code","name":"Callback Channel","internalId":"callback-account","username":"callback.profile"}`))
 	callbackResponse := httptest.NewRecorder()
 	handler.ServeHTTP(callbackResponse, callback)
-	if callbackResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("callback: expected status %d, got %d with body %q", http.StatusNotImplemented, callbackResponse.Code, callbackResponse.Body.String())
+	if callbackResponse.Code != http.StatusOK {
+		t.Fatalf("callback: expected status %d, got %d with body %q", http.StatusOK, callbackResponse.Code, callbackResponse.Body.String())
+	}
+	if store.upsert.OrganizationID != "org_1" || store.upsert.InternalID != "callback-account" || store.upsert.Profile != "callback.profile" {
+		t.Fatalf("unexpected no-auth callback upsert: %#v", store.upsert)
+	}
+	var callbackBody map[string]any
+	if err := json.NewDecoder(callbackResponse.Body).Decode(&callbackBody); err != nil {
+		t.Fatalf("callback decode: %v", err)
+	}
+	if callbackBody["id"] != "integration_1" || callbackBody["providerIdentifier"] != integration.ProviderMock {
+		t.Fatalf("unexpected callback body: %#v", callbackBody)
+	}
+
+	invalidCallback := httptest.NewRequest(http.MethodPost, "/integrations/social-connect/mock", bytes.NewBufferString(`{"state":"bad-state","code":"code"}`))
+	invalidCallbackResponse := httptest.NewRecorder()
+	handler.ServeHTTP(invalidCallbackResponse, invalidCallback)
+	if invalidCallbackResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid callback: expected status %d, got %d with body %q", http.StatusBadRequest, invalidCallbackResponse.Code, invalidCallbackResponse.Body.String())
 	}
 
 	missingState := httptest.NewRequest(http.MethodPost, "/integrations/public/provider/integration_1/connect", bytes.NewBufferString(`{}`))
@@ -196,10 +235,18 @@ func TestIntegrationNoAuthCompatibilityRoutesExposeAdapterGaps(t *testing.T) {
 
 func TestIntegrationExtensionRefreshValidatesJWTCompatibilityToken(t *testing.T) {
 	const secret = "postiz-secret"
+	store := &integrationRouteStore{
+		integrationByIDResult: &integration.Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			InternalID:         "mock-account",
+			ProviderIdentifier: integration.ProviderMock,
+		},
+	}
 	handler := integrationRoutesTestHandler(
 		config.Config{JWTSecret: secret},
 		integrationRouteResolver(secret),
-		integration.NewService(&integrationRouteStore{}),
+		integration.NewService(store),
 	)
 
 	invalid := httptest.NewRequest(http.MethodPost, "/integrations/extension-refresh", bytes.NewBufferString(`{"jwt":"bad-token","cookies":"e30="}`))
@@ -221,8 +268,31 @@ func TestIntegrationExtensionRefreshValidatesJWTCompatibilityToken(t *testing.T)
 	valid := httptest.NewRequest(http.MethodPost, "/integrations/extension-refresh", bytes.NewBufferString(`{"jwt":"`+token+`","cookies":"e30="}`))
 	validResponse := httptest.NewRecorder()
 	handler.ServeHTTP(validResponse, valid)
-	if validResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("valid: expected status %d, got %d with body %q", http.StatusNotImplemented, validResponse.Code, validResponse.Body.String())
+	if validResponse.Code != http.StatusBadRequest {
+		t.Fatalf("valid non-extension: expected status %d, got %d with body %q", http.StatusBadRequest, validResponse.Code, validResponse.Body.String())
+	}
+	if validResponse.Body.String() != "Not a Chrome extension integration\n" {
+		t.Fatalf("valid non-extension: unexpected body %q", validResponse.Body.String())
+	}
+	if store.integrationByIDOrgID != "org_1" || store.integrationByIDID != "integration_1" {
+		t.Fatalf("expected extension refresh integration lookup, got %#v", store)
+	}
+
+	missingToken, err := authcompat.SignJWT(map[string]any{
+		"integrationId":  "missing",
+		"organizationId": "org_1",
+		"internalId":     "mock-account",
+		"provider":       integration.ProviderMock,
+	}, secret)
+	if err != nil {
+		t.Fatalf("sign missing extension token: %v", err)
+	}
+	store.integrationByIDResult = nil
+	missing := httptest.NewRequest(http.MethodPost, "/integrations/extension-refresh", bytes.NewBufferString(`{"jwt":"`+missingToken+`","cookies":"e30="}`))
+	missingResponse := httptest.NewRecorder()
+	handler.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusNotFound {
+		t.Fatalf("missing integration: expected status %d, got %d with body %q", http.StatusNotFound, missingResponse.Code, missingResponse.Body.String())
 	}
 }
 
@@ -288,38 +358,218 @@ func TestIntegrationPublicUtilityFallbackRoutes(t *testing.T) {
 	}
 }
 
-func TestIntegrationAuthenticatedAdapterGapRoutes(t *testing.T) {
+func TestIntegrationPublicUtilityRoutesUseProviderAdapters(t *testing.T) {
+	chatID := int64(-100555)
+	telegramProvider := &routeTelegramProvider{
+		response: integration.TelegramUpdatesResponse{ChatID: &chatID},
+	}
+	moltbookProvider := &routeMoltbookProvider{
+		agent: integration.MoltbookAgent{
+			APIKey:           "molt-key",
+			ClaimURL:         "https://moltbook.local/claim",
+			VerificationCode: "654321",
+		},
+		status: integration.MoltbookAgentStatus{Status: "claimed"},
+	}
+	service := integration.NewService(&integrationRouteStore{})
+	service.SetTelegramProvider(telegramProvider)
+	service.SetMoltbookProvider(moltbookProvider)
+	handler := integrationRoutesTestHandler(
+		config.Config{JWTSecret: "postiz-secret"},
+		integrationRouteResolver("postiz-secret"),
+		service,
+	)
+
+	telegram := httptest.NewRecorder()
+	handler.ServeHTTP(telegram, httptest.NewRequest(http.MethodGet, "/integrations/telegram/updates?word=test&id=12", nil))
+	if telegram.Code != http.StatusOK {
+		t.Fatalf("telegram: expected status %d, got %d with body %q", http.StatusOK, telegram.Code, telegram.Body.String())
+	}
+	var telegramBody struct {
+		ChatID int64 `json:"chatId"`
+	}
+	if err := json.NewDecoder(telegram.Body).Decode(&telegramBody); err != nil {
+		t.Fatalf("telegram decode: %v", err)
+	}
+	if telegramBody.ChatID != chatID || telegramProvider.word != "test" || telegramProvider.offset != 12 {
+		t.Fatalf("unexpected telegram response/request: body=%#v word=%q offset=%d", telegramBody, telegramProvider.word, telegramProvider.offset)
+	}
+
+	moltbookRegister := httptest.NewRecorder()
+	handler.ServeHTTP(moltbookRegister, httptest.NewRequest(http.MethodPost, "/integrations/moltbook/register", bytes.NewBufferString(`{"name":"Agent","description":"Test"}`)))
+	if moltbookRegister.Code != http.StatusOK {
+		t.Fatalf("moltbook register: expected status %d, got %d with body %q", http.StatusOK, moltbookRegister.Code, moltbookRegister.Body.String())
+	}
+	var registerBody map[string]string
+	if err := json.NewDecoder(moltbookRegister.Body).Decode(&registerBody); err != nil {
+		t.Fatalf("moltbook register decode: %v", err)
+	}
+	if registerBody["apiKey"] != "molt-key" || registerBody["claimUrl"] == "" || registerBody["verificationCode"] != "654321" {
+		t.Fatalf("unexpected moltbook register body %#v", registerBody)
+	}
+	if moltbookProvider.name != "Agent" || moltbookProvider.description != "Test" {
+		t.Fatalf("unexpected moltbook register request name=%q description=%q", moltbookProvider.name, moltbookProvider.description)
+	}
+
+	moltbookStatus := httptest.NewRecorder()
+	handler.ServeHTTP(moltbookStatus, httptest.NewRequest(http.MethodGet, "/integrations/moltbook/status?apiKey=molt-key", nil))
+	if moltbookStatus.Code != http.StatusOK {
+		t.Fatalf("moltbook status: expected status %d, got %d with body %q", http.StatusOK, moltbookStatus.Code, moltbookStatus.Body.String())
+	}
+	var statusBody map[string]bool
+	if err := json.NewDecoder(moltbookStatus.Body).Decode(&statusBody); err != nil {
+		t.Fatalf("moltbook status decode: %v", err)
+	}
+	if !statusBody["claimed"] || moltbookProvider.apiKey != "molt-key" {
+		t.Fatalf("unexpected moltbook status body=%#v apiKey=%q", statusBody, moltbookProvider.apiKey)
+	}
+}
+
+func TestIntegrationSocialAuthURLReturnsMockCallback(t *testing.T) {
 	const secret = "postiz-secret"
 	token := mustRouteJWT(t, secret, "user_1")
 	handler := integrationRoutesTestHandler(
-		config.Config{JWTSecret: secret},
+		config.Config{JWTSecret: secret, FrontendURL: "http://frontend.local"},
 		integrationRouteResolver(secret),
 		integration.NewService(&integrationRouteStore{}),
 	)
 
-	tests := []struct {
-		name   string
-		method string
-		path   string
-		body   string
-	}{
-		{name: "provider page connect", method: http.MethodPost, path: "/integrations/provider/mock/connect", body: `{"state":"state_1"}`},
-		{name: "social auth url", method: http.MethodGet, path: "/integrations/social/mock"},
-		{name: "function", method: http.MethodPost, path: "/integrations/function", body: `{"id":"integration_1","name":"tool","data":{}}`},
+	request := httptest.NewRequest(http.MethodGet, "/integrations/social/mock?refresh=integration_1&onboarding=true&redirectUrl=postiz%3A%2F%2Fintegrations", nil)
+	request.Header.Set("auth", token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	var body integration.SocialAuthURLResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	parsed, err := url.Parse(body.URL)
+	if err != nil {
+		t.Fatalf("parse returned url: %v", err)
+	}
+	if parsed.Scheme != "http" || parsed.Host != "frontend.local" || parsed.Path != "/integrations/social/mock" {
+		t.Fatalf("unexpected returned url: %q", body.URL)
+	}
+	query := parsed.Query()
+	if query.Get("state") == "" || query.Get("code") != "local-mock-code" || query.Get("refresh") != "integration_1" || query.Get("onboarding") != "true" {
+		t.Fatalf("unexpected returned query: %s", parsed.RawQuery)
+	}
+	claims, err := authcompat.VerifyJWT(query.Get("state"), secret)
+	if err != nil {
+		t.Fatalf("verify returned state: %v", err)
+	}
+	if routeStringClaim(claims, "organizationId") != "org_1" || routeStringClaim(claims, "provider") != integration.ProviderMock {
+		t.Fatalf("unexpected state claims: %#v", claims)
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
-			request.Header.Set("auth", token)
+	unsupported := httptest.NewRequest(http.MethodGet, "/integrations/social/unknown", nil)
+	unsupported.Header.Set("auth", token)
+	unsupportedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(unsupportedResponse, unsupported)
+	if unsupportedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported: expected status %d, got %d with body %q", http.StatusBadRequest, unsupportedResponse.Code, unsupportedResponse.Body.String())
+	}
+}
 
-			handler.ServeHTTP(response, request)
+func TestIntegrationAuthenticatedProviderPageConnectRoutes(t *testing.T) {
+	const secret = "postiz-secret"
+	token := mustRouteJWT(t, secret, "user_1")
+	store := &integrationRouteStore{
+		integrationByIDResult: &integration.Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			ProviderIdentifier: "facebook",
+			Token:              "provider-token",
+			InBetweenSteps:     true,
+		},
+	}
+	service := integration.NewService(store)
+	handler := integrationRoutesTestHandler(
+		config.Config{JWTSecret: secret},
+		integrationRouteResolver(secret),
+		service,
+	)
 
-			if response.Code != http.StatusNotImplemented {
-				t.Fatalf("expected status %d, got %d with body %q", http.StatusNotImplemented, response.Code, response.Body.String())
-			}
-		})
+	unsupported := httptest.NewRequest(http.MethodPost, "/integrations/provider/integration_1/connect", bytes.NewBufferString(`{"page":"page_1"}`))
+	unsupported.Header.Set("auth", token)
+	unsupportedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(unsupportedResponse, unsupported)
+	if unsupportedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported: expected status %d, got %d with body %q", http.StatusBadRequest, unsupportedResponse.Code, unsupportedResponse.Body.String())
+	}
+
+	fetcher := &routePageFetcher{page: integration.ProviderPageInformation{
+		ID:          "page_1",
+		Picture:     "https://cdn.local/page.png",
+		Name:        "Page One",
+		AccessToken: "page-token",
+		Username:    "page.one",
+	}}
+	service.RegisterProviderPageFetcher("facebook", fetcher)
+
+	success := httptest.NewRequest(http.MethodPost, "/integrations/provider/integration_1/connect", bytes.NewBufferString(`{"page":"page_1"}`))
+	success.Header.Set("auth", token)
+	successResponse := httptest.NewRecorder()
+	handler.ServeHTTP(successResponse, success)
+	if successResponse.Code != http.StatusOK {
+		t.Fatalf("success: expected status %d, got %d with body %q", http.StatusOK, successResponse.Code, successResponse.Body.String())
+	}
+	var body map[string]bool
+	if err := json.NewDecoder(successResponse.Body).Decode(&body); err != nil {
+		t.Fatalf("success decode: %v", err)
+	}
+	if !body["success"] || fetcher.token != "provider-token" || fetcher.data["page"] != "page_1" {
+		t.Fatalf("unexpected provider page success body=%#v fetcher=%#v", body, fetcher)
+	}
+	if store.providerPageOrgID != "org_1" || store.providerPageIntegrationID != "integration_1" || store.providerPage.ID != "page_1" {
+		t.Fatalf("unexpected provider page store call: %#v", store)
+	}
+}
+
+func TestIntegrationFunctionReturnsValidatedMockProviderErrors(t *testing.T) {
+	const secret = "postiz-secret"
+	token := mustRouteJWT(t, secret, "user_1")
+	store := &integrationRouteStore{
+		integrationByIDResult: &integration.Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			ProviderIdentifier: integration.ProviderMock,
+		},
+	}
+	handler := integrationRoutesTestHandler(
+		config.Config{JWTSecret: secret},
+		integrationRouteResolver(secret),
+		integration.NewService(store),
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/integrations/function", bytes.NewBufferString(`{"id":"integration_1","name":"missingTool","data":{}}`))
+	request.Header.Set("auth", token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotFound, response.Code, response.Body.String())
+	}
+	if response.Body.String() != "Function not found\n" {
+		t.Fatalf("unexpected missing function body: %q", response.Body.String())
+	}
+	if store.integrationByIDOrgID != "org_1" || store.integrationByIDID != "integration_1" {
+		t.Fatalf("unexpected integration lookup: %#v", store)
+	}
+
+	store.integrationByIDResult = nil
+	missing := httptest.NewRequest(http.MethodPost, "/integrations/function", bytes.NewBufferString(`{"id":"missing","name":"missingTool","data":{}}`))
+	missing.Header.Set("auth", token)
+	missingResponse := httptest.NewRecorder()
+	handler.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusBadRequest {
+		t.Fatalf("missing integration: expected status %d, got %d with body %q", http.StatusBadRequest, missingResponse.Code, missingResponse.Body.String())
+	}
+	if missingResponse.Body.String() != "Invalid integration\n" {
+		t.Fatalf("unexpected missing integration body: %q", missingResponse.Body.String())
 	}
 }
 
@@ -578,59 +828,108 @@ func mustRouteJWT(t *testing.T, secret string, userID string) string {
 	return token
 }
 
+type routeTelegramProvider struct {
+	response integration.TelegramUpdatesResponse
+	word     string
+	offset   int
+}
+
+func (p *routeTelegramProvider) GetBotID(_ context.Context, req integration.TelegramUpdatesRequest) (integration.TelegramUpdatesResponse, error) {
+	p.word = req.Word
+	p.offset = req.Offset
+	return p.response, nil
+}
+
+type routeMoltbookProvider struct {
+	agent       integration.MoltbookAgent
+	status      integration.MoltbookAgentStatus
+	name        string
+	description string
+	apiKey      string
+}
+
+func (p *routeMoltbookProvider) RegisterAgent(_ context.Context, name string, description string) (integration.MoltbookAgent, error) {
+	p.name = name
+	p.description = description
+	return p.agent, nil
+}
+
+func (p *routeMoltbookProvider) CheckAgentStatus(_ context.Context, apiKey string) (integration.MoltbookAgentStatus, error) {
+	p.apiKey = apiKey
+	return p.status, nil
+}
+
+type routePageFetcher struct {
+	page  integration.ProviderPageInformation
+	token string
+	data  map[string]any
+}
+
+func (f *routePageFetcher) FetchPageInformation(_ context.Context, token string, data map[string]any) (integration.ProviderPageInformation, error) {
+	f.token = token
+	f.data = data
+	return f.page, nil
+}
+
 type integrationRouteStore struct {
-	upsert                integration.UpsertIntegration
-	upsertResult          integration.Integration
-	listOrgID             string
-	listResult            []integration.Integration
-	orderLookupID         string
-	orderLookupOrder      string
-	orderLookupUserID     string
-	orderLookupOrgID      string
-	orderIntegration      *integration.OrderIntegration
-	providerOrgID         string
-	providerIntegrationID string
-	providerIdentifier    string
-	mentionsPlatform      string
-	mentionsQuery         string
-	mentionsResult        []integration.Mention
-	settingsOrgID         string
-	settingsIntegrationID string
-	settings              string
-	nameOrgID             string
-	nameIntegrationID     string
-	nameRequest           integration.NameAndURLRequest
-	nameResult            integration.UpdateResult
-	timeOrgID             string
-	timeIntegrationID     string
-	times                 []integration.PostingTime
-	timeResult            integration.UpdateResult
-	disabledOrgID         string
-	disabledIntegrationID string
-	disabled              bool
-	deleteOrgID           string
-	deleteIntegrationID   string
-	plugsOrgID            string
-	plugsIntegrationID    string
-	plugsResult           []integration.Plug
-	plugOrgID             string
-	plugIntegrationID     string
-	plugRequest           integration.PlugRequest
-	plugMutation          integration.PlugMutationResult
-	plugActivationOrgID   string
-	plugActivationID      string
-	plugActivationStatus  bool
-	plugActivation        integration.PlugActivationResult
-	customersOrgID        string
-	customersResult       []integration.Customer
-	groupOrgID            string
-	groupIntegrationID    string
-	group                 string
-	groupResult           integration.UpdateResult
-	customerOrgID         string
-	customerIntegrationID string
-	customerName          string
-	customerResult        integration.UpdateResult
+	upsert                    integration.UpsertIntegration
+	upsertResult              integration.Integration
+	listOrgID                 string
+	listResult                []integration.Integration
+	integrationByIDOrgID      string
+	integrationByIDID         string
+	integrationByIDResult     *integration.Integration
+	orderLookupID             string
+	orderLookupOrder          string
+	orderLookupUserID         string
+	orderLookupOrgID          string
+	orderIntegration          *integration.OrderIntegration
+	providerOrgID             string
+	providerIntegrationID     string
+	providerIdentifier        string
+	mentionsPlatform          string
+	mentionsQuery             string
+	mentionsResult            []integration.Mention
+	settingsOrgID             string
+	settingsIntegrationID     string
+	settings                  string
+	nameOrgID                 string
+	nameIntegrationID         string
+	nameRequest               integration.NameAndURLRequest
+	nameResult                integration.UpdateResult
+	timeOrgID                 string
+	timeIntegrationID         string
+	times                     []integration.PostingTime
+	timeResult                integration.UpdateResult
+	disabledOrgID             string
+	disabledIntegrationID     string
+	disabled                  bool
+	deleteOrgID               string
+	deleteIntegrationID       string
+	plugsOrgID                string
+	plugsIntegrationID        string
+	plugsResult               []integration.Plug
+	plugOrgID                 string
+	plugIntegrationID         string
+	plugRequest               integration.PlugRequest
+	plugMutation              integration.PlugMutationResult
+	plugActivationOrgID       string
+	plugActivationID          string
+	plugActivationStatus      bool
+	plugActivation            integration.PlugActivationResult
+	customersOrgID            string
+	customersResult           []integration.Customer
+	groupOrgID                string
+	groupIntegrationID        string
+	group                     string
+	groupResult               integration.UpdateResult
+	customerOrgID             string
+	customerIntegrationID     string
+	customerName              string
+	customerResult            integration.UpdateResult
+	providerPageOrgID         string
+	providerPageIntegrationID string
+	providerPage              integration.ProviderPageInformation
 }
 
 func (s *integrationRouteStore) UpsertIntegration(_ context.Context, req integration.UpsertIntegration) (integration.Integration, error) {
@@ -644,6 +943,12 @@ func (s *integrationRouteStore) UpsertIntegration(_ context.Context, req integra
 func (s *integrationRouteStore) ListByOrganization(_ context.Context, orgID string) ([]integration.Integration, error) {
 	s.listOrgID = orgID
 	return s.listResult, nil
+}
+
+func (s *integrationRouteStore) IntegrationByID(_ context.Context, orgID string, id string) (*integration.Integration, error) {
+	s.integrationByIDOrgID = orgID
+	s.integrationByIDID = id
+	return s.integrationByIDResult, nil
 }
 
 func (s *integrationRouteStore) IntegrationForOrder(_ context.Context, id string, order string, userID string, orgID string) (*integration.OrderIntegration, error) {
@@ -737,6 +1042,13 @@ func (s *integrationRouteStore) UpdateCustomerName(_ context.Context, orgID stri
 	s.customerIntegrationID = id
 	s.customerName = name
 	return s.customerResult, nil
+}
+
+func (s *integrationRouteStore) SaveProviderPage(_ context.Context, orgID string, integrationID string, page integration.ProviderPageInformation) error {
+	s.providerPageOrgID = orgID
+	s.providerPageIntegrationID = integrationID
+	s.providerPage = page
+	return nil
 }
 
 type integrationRouteContextStore struct {

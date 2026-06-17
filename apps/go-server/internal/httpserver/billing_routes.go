@@ -23,9 +23,9 @@ func RegisterBillingRoutes(mux *http.ServeMux, cfg config.Config, resolver *acco
 	mux.HandleFunc("POST /billing/apply-discount", routes.applyDiscount)
 	mux.HandleFunc("POST /billing/finish-trial", routes.finishTrial)
 	mux.HandleFunc("GET /billing/is-trial-finished", routes.isTrialFinished)
-	mux.HandleFunc("POST /billing/embedded", routes.stripeNotImplemented)
-	mux.HandleFunc("POST /billing/subscribe", routes.stripeNotImplemented)
-	mux.HandleFunc("GET /billing/portal", routes.stripeNotImplemented)
+	mux.HandleFunc("POST /billing/embedded", routes.embedded)
+	mux.HandleFunc("POST /billing/subscribe", routes.subscribe)
+	mux.HandleFunc("GET /billing/portal", routes.portal)
 	mux.HandleFunc("GET /billing", routes.current)
 	mux.HandleFunc("GET /billing/", routes.current)
 	mux.HandleFunc("POST /billing/cancel", routes.cancel)
@@ -81,6 +81,57 @@ func (b billingRoutes) isTrialFinished(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b.service.IsTrialFinished(authContext.Organization.IsTrailing))
 }
 
+func (b billingRoutes) embedded(w http.ResponseWriter, r *http.Request) {
+	authContext, ok := b.authContext(w, r)
+	if !ok {
+		return
+	}
+	var req billing.SubscribeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	result, err := b.service.Embedded(r.Context(), b.checkoutRequest(r, authContext, req))
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (b billingRoutes) subscribe(w http.ResponseWriter, r *http.Request) {
+	authContext, ok := b.authContext(w, r)
+	if !ok {
+		return
+	}
+	var req billing.SubscribeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	result, err := b.service.Subscribe(r.Context(), b.checkoutRequest(r, authContext, req))
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (b billingRoutes) portal(w http.ResponseWriter, r *http.Request) {
+	authContext, ok := b.authContext(w, r)
+	if !ok {
+		return
+	}
+	result, err := b.service.Portal(r.Context(), authContext.Organization.ID)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (b billingRoutes) current(w http.ResponseWriter, r *http.Request) {
 	authContext, ok := b.authContext(w, r)
 	if !ok {
@@ -110,7 +161,8 @@ func (b billingRoutes) cancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b billingRoutes) prorate(w http.ResponseWriter, r *http.Request) {
-	if _, ok := b.authContext(w, r); !ok {
+	authContext, ok := b.authContext(w, r)
+	if !ok {
 		return
 	}
 	var req billing.SubscribeRequest
@@ -118,7 +170,12 @@ func (b billingRoutes) prorate(w http.ResponseWriter, r *http.Request) {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.Prorate(r.Context(), req))
+	result, err := b.service.Prorate(r.Context(), b.checkoutRequest(r, authContext, req))
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) lifetime(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +196,12 @@ func (b billingRoutes) charges(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.Charges(r.Context(), authContext.Organization.ID))
+	result, err := b.service.Charges(r.Context(), authContext.Organization.ID)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) refundCharges(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +214,12 @@ func (b billingRoutes) refundCharges(w http.ResponseWriter, r *http.Request) {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.RefundCharges(r.Context(), authContext.Organization.ID, req))
+	result, err := b.service.RefundCharges(r.Context(), authContext.Organization.ID, req)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) cancelSubscription(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +227,12 @@ func (b billingRoutes) cancelSubscription(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.CancelSubscription(r.Context(), authContext.Organization.ID))
+	result, err := b.service.CancelSubscription(r.Context(), authContext.Organization.ID)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) chatbaseRefundPreview(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +240,12 @@ func (b billingRoutes) chatbaseRefundPreview(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.ChatbaseRefundPreview(r.Context(), authContext.Organization.ID))
+	result, err := b.service.ChatbaseRefundPreview(r.Context(), authContext.Organization.ID)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) chatbaseRefund(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +253,12 @@ func (b billingRoutes) chatbaseRefund(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, b.service.ChatbaseRefund(r.Context(), authContext.Organization.ID))
+	result, err := b.service.ChatbaseRefund(r.Context(), authContext.Organization.ID)
+	if err != nil {
+		b.writeStripeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (b billingRoutes) addSubscription(w http.ResponseWriter, r *http.Request) {
@@ -193,21 +275,35 @@ func (b billingRoutes) addSubscription(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-func (b billingRoutes) stripeNotImplemented(w http.ResponseWriter, r *http.Request) {
-	if _, ok := b.authContext(w, r); !ok {
-		return
-	}
-	writeJSON(w, http.StatusNotImplemented, map[string]string{
-		"error": billing.ErrStripeNotImplemented.Error(),
-	})
-}
-
 func (b billingRoutes) authContext(w http.ResponseWriter, r *http.Request) (account.AuthContext, bool) {
 	authContext, ok := resolveAuthContext(w, r, b.cfg, b.resolver)
 	if !ok {
 		return account.AuthContext{}, false
 	}
 	return authContext, true
+}
+
+func (b billingRoutes) checkoutRequest(r *http.Request, authContext account.AuthContext, req billing.SubscribeRequest) billing.CheckoutRequest {
+	return billing.CheckoutRequest{
+		SubscribeRequest: req,
+		TrackID:          cookieValue(r, "track"),
+		OrganizationID:   authContext.Organization.ID,
+		OrganizationName: authContext.Organization.Name,
+		AllowTrial:       authContext.Organization.AllowTrial,
+		UserID:           authContext.User.ID,
+		UserEmail:        authContext.User.Email,
+	}
+}
+
+func (b billingRoutes) writeStripeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, billing.ErrStripeNotConfigured):
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": billing.ErrStripeNotConfigured.Error()})
+	case errors.Is(err, billing.ErrInvalidCheckoutRequest):
+		writeTextError(w, http.StatusBadRequest, err)
+	default:
+		writeTextError(w, http.StatusBadGateway, err)
+	}
 }
 
 func (b billingRoutes) superAdminContext(w http.ResponseWriter, r *http.Request) (account.AuthContext, bool) {

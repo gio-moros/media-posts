@@ -2,6 +2,9 @@ package e2e
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ func TestMockedProviderPostCreateWorkflowPublishAndList(t *testing.T) {
 		ProviderIdentifier: integration.ProviderMock,
 		Name:               "Mock Channel",
 	}
+	store.webhooks = []postizworker.WorkflowWebhook{{ID: "webhook_1", URL: "https://hooks.example.test/postiz"}}
 
 	starter := newTemporalTestStarter(t, store)
 	postService := posts.NewServiceWithWorkflowStarter(store, starter)
@@ -64,6 +68,24 @@ func TestMockedProviderPostCreateWorkflowPublishAndList(t *testing.T) {
 	if post.ReleaseURL == nil || *post.ReleaseURL != "https://mock.postiz.local/posts/"+created[0].PostID {
 		t.Fatalf("expected mock release URL, got %#v", post.ReleaseURL)
 	}
+	if len(store.notifications) != 1 {
+		t.Fatalf("expected one publish notification, got %#v", store.notifications)
+	}
+	if store.notifications[0] != "Your post has been published on Mock at https://mock.postiz.local/posts/"+created[0].PostID {
+		t.Fatalf("unexpected publish notification: %q", store.notifications[0])
+	}
+	if len(store.webhookRequests) != 1 {
+		t.Fatalf("expected one webhook request, got %#v", store.webhookRequests)
+	}
+	if store.webhookRequests[0].url != "https://hooks.example.test/postiz" {
+		t.Fatalf("unexpected webhook URL: %q", store.webhookRequests[0].url)
+	}
+	if store.webhookRequests[0].contentType != "application/json" {
+		t.Fatalf("unexpected webhook content type: %q", store.webhookRequests[0].contentType)
+	}
+	if !strings.Contains(store.webhookRequests[0].body, created[0].PostID) || !strings.Contains(store.webhookRequests[0].body, "Mock Channel") {
+		t.Fatalf("unexpected webhook body: %s", store.webhookRequests[0].body)
+	}
 
 	detailByID, err := postService.GetByID(context.Background(), "org_1", created[0].PostID)
 	if err != nil {
@@ -100,7 +122,7 @@ func (s *temporalTestStarter) StartPostWorkflow(_ context.Context, req posts.Sta
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetStartTime(time.Date(2026, 6, 17, 9, 0, 0, 0, time.UTC))
 	env.RegisterWorkflow(postizworker.PostWorkflow)
-	env.RegisterActivity(postizworker.NewActivities(postizworker.NewPublisher(s.store)))
+	env.RegisterActivity(postizworker.NewActivities(postizworker.NewPublisherWithHTTPClient(s.store, s.store)))
 
 	env.ExecuteWorkflow(postizworker.PostWorkflow, postizworker.PostWorkflowInput{
 		TaskQueue:      req.TaskQueue,
@@ -117,9 +139,14 @@ func (s *temporalTestStarter) StartPostWorkflow(_ context.Context, req posts.Sta
 }
 
 type memoryStore struct {
-	integration posts.Integration
-	rows        []posts.PostRow
-	tags        []posts.Tag
+	integration     posts.Integration
+	rows            []posts.PostRow
+	tags            []posts.Tag
+	notifications   []string
+	webhooks        []postizworker.WorkflowWebhook
+	webhookRequests []recordedWebhookRequest
+	workflowToken   string
+	workflowRefresh string
 }
 
 func newMemoryStore() *memoryStore {
@@ -132,6 +159,13 @@ func (s *memoryStore) IntegrationByID(_ context.Context, orgID string, integrati
 	}
 	integration := s.integration
 	return &integration, nil
+}
+
+func (s *memoryStore) ActiveIntegrations(_ context.Context, orgID string) ([]posts.Integration, error) {
+	if s.integration.OrganizationID != orgID || s.integration.ID == "" {
+		return []posts.Integration{}, nil
+	}
+	return []posts.Integration{s.integration}, nil
 }
 
 func (s *memoryStore) UpsertPost(_ context.Context, req posts.UpsertPost) (posts.PostRow, error) {
@@ -368,6 +402,16 @@ func (s *memoryStore) PostThread(_ context.Context, orgID string, postID string)
 	return []postizworker.WorkflowPost{*first}, nil
 }
 
+func (s *memoryStore) UpdateIntegrationToken(_ context.Context, orgID string, integrationID string, token postizworker.WorkflowIntegrationToken) error {
+	if s.integration.ID == integrationID && s.integration.OrganizationID == orgID {
+		s.workflowToken = token.AccessToken
+		if token.RefreshToken != "" {
+			s.workflowRefresh = token.RefreshToken
+		}
+	}
+	return nil
+}
+
 func (s *memoryStore) MarkPostPublished(_ context.Context, postID string, releaseID string, releaseURL string) error {
 	for index := range s.rows {
 		if s.rows[index].ID == postID {
@@ -390,11 +434,73 @@ func (s *memoryStore) ChangePostState(_ context.Context, postID string, state st
 	return nil
 }
 
+func (s *memoryStore) CreateNotification(_ context.Context, _ string, content string) error {
+	s.notifications = append(s.notifications, content)
+	return nil
+}
+
+func (s *memoryStore) NotificationEmailRecipients(_ context.Context, _ string, _ postizworker.WorkflowNotificationType) ([]postizworker.WorkflowEmailRecipient, error) {
+	return []postizworker.WorkflowEmailRecipient{}, nil
+}
+
+func (s *memoryStore) SetOrganizationStreak(_ context.Context, _ string, _ postizworker.WorkflowStreakAction) error {
+	return nil
+}
+
+func (s *memoryStore) WebhooksForIntegration(_ context.Context, _ string, _ string) ([]postizworker.WorkflowWebhook, error) {
+	return s.webhooks, nil
+}
+
+func (s *memoryStore) WebhookPayloadByPostID(_ context.Context, orgID string, postID string) ([]postizworker.WorkflowWebhookPost, error) {
+	for _, row := range s.rows {
+		if row.ID != postID || s.integration.OrganizationID != orgID || row.ParentPostID != "" {
+			continue
+		}
+		payload := postizworker.WorkflowWebhookPost{
+			ID:          row.ID,
+			Content:     row.Content,
+			PublishDate: row.PublishDate,
+			ReleaseURL:  row.ReleaseURL,
+			State:       row.State,
+			Integration: postizworker.WorkflowWebhookIntegration{
+				ID:                 s.integration.ID,
+				Name:               s.integration.Name,
+				ProviderIdentifier: s.integration.ProviderIdentifier,
+				Type:               s.integration.Type,
+			},
+		}
+		return []postizworker.WorkflowWebhookPost{payload}, nil
+	}
+	return []postizworker.WorkflowWebhookPost{}, nil
+}
+
+type recordedWebhookRequest struct {
+	url         string
+	contentType string
+	body        string
+}
+
+func (s *memoryStore) Do(req *http.Request) (*http.Response, error) {
+	body, _ := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	s.webhookRequests = append(s.webhookRequests, recordedWebhookRequest{
+		url:         req.URL.String(),
+		contentType: req.Header.Get("Content-Type"),
+		body:        string(body),
+	})
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("")),
+	}, nil
+}
+
 func (s *memoryStore) workflowIntegration() postizworker.WorkflowIntegration {
 	return postizworker.WorkflowIntegration{
 		ID:                 s.integration.ID,
 		OrganizationID:     s.integration.OrganizationID,
 		ProviderIdentifier: s.integration.ProviderIdentifier,
 		Name:               s.integration.Name,
+		Token:              s.workflowToken,
+		RefreshToken:       s.workflowRefresh,
 	}
 }

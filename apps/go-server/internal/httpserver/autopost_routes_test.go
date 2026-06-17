@@ -12,6 +12,7 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/autopost"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 func TestAutopostRoutesCRUDAndSend(t *testing.T) {
@@ -158,6 +159,15 @@ func (s *autopostRouteStore) List(_ context.Context, orgID string) ([]autopost.A
 	return s.rows, nil
 }
 
+func (s *autopostRouteStore) Get(_ context.Context, id string) (*autopost.AutoPost, error) {
+	for _, row := range s.rows {
+		if row.ID == id {
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *autopostRouteStore) Create(_ context.Context, orgID string, req autopost.SaveRequest) (autopost.MutationResult, error) {
 	s.created = autopostRouteCreate{OrganizationID: orgID, Save: req}
 	id := req.ID
@@ -178,6 +188,14 @@ func (s *autopostRouteStore) ChangeActive(_ context.Context, _ string, id string
 	row := sampleRouteAutoPost(id)
 	row.Active = active
 	return row, nil
+}
+
+func (s *autopostRouteStore) UpdateLastURL(_ context.Context, _ string, _ string) error {
+	return nil
+}
+
+func (s *autopostRouteStore) ActiveIntegrations(_ context.Context, _ string) ([]posts.Integration, error) {
+	return nil, nil
 }
 
 func sampleRouteAutoPost(id string) autopost.AutoPost {

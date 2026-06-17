@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 )
 
@@ -114,6 +115,51 @@ func TestServiceConnectMockUsesStableDefaults(t *testing.T) {
 	}
 }
 
+func TestServiceSocialAuthURLReturnsLocalMockCallback(t *testing.T) {
+	service := NewService(nil)
+
+	got, err := service.SocialAuthURL(ProviderMock, SocialAuthURLRequest{
+		Refresh:     "integration_1",
+		ExternalURL: "https://external.example",
+		RedirectURL: "postiz://integrations",
+		Onboarding:  true,
+	}, "http://frontend.local")
+	if err != nil {
+		t.Fatalf("social auth url: %v", err)
+	}
+
+	parsed, err := url.Parse(got.URL)
+	if err != nil {
+		t.Fatalf("parse callback url: %v", err)
+	}
+	if parsed.Scheme != "http" || parsed.Host != "frontend.local" || parsed.Path != "/integrations/social/mock" {
+		t.Fatalf("unexpected callback url: %q", got.URL)
+	}
+	query := parsed.Query()
+	if query.Get("state") != "local-mock-auth" || query.Get("code") != "local-mock-code" || query.Get("refresh") != "integration_1" {
+		t.Fatalf("unexpected callback query: %s", parsed.RawQuery)
+	}
+	if query.Get("externalUrl") != "https://external.example" || query.Get("redirectUrl") != "postiz://integrations" || query.Get("onboarding") != "true" {
+		t.Fatalf("missing forwarded query values: %s", parsed.RawQuery)
+	}
+
+	signedState, err := service.SocialAuthURL(ProviderMock, SocialAuthURLRequest{State: "signed-state", Code: "signed-code"}, "")
+	if err != nil {
+		t.Fatalf("social auth url with state: %v", err)
+	}
+	parsedSigned, err := url.Parse(signedState.URL)
+	if err != nil {
+		t.Fatalf("parse signed callback url: %v", err)
+	}
+	if parsedSigned.Query().Get("state") != "signed-state" || parsedSigned.Query().Get("code") != "signed-code" {
+		t.Fatalf("expected provided state/code, got %s", parsedSigned.RawQuery)
+	}
+
+	if _, err := service.SocialAuthURL("unknown", SocialAuthURLRequest{}, ""); !errors.Is(err, ErrProviderNotSupported) {
+		t.Fatalf("expected unsupported provider error, got %v", err)
+	}
+}
+
 func TestServiceListConnectedMapsRowsToFrontendShape(t *testing.T) {
 	store := &recordingStore{
 		listResult: []Integration{
@@ -210,6 +256,188 @@ func TestServiceListConnectedRejectsUnknownProviderRows(t *testing.T) {
 	if !errors.Is(err, ErrProviderNotSupported) {
 		t.Fatalf("expected ErrProviderNotSupported, got %v", err)
 	}
+}
+
+func TestServicePublicSettingsReturnsMockProviderMetadata(t *testing.T) {
+	store := &recordingStore{
+		integrationByIDResult: &Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			ProviderIdentifier: ProviderMock,
+		},
+	}
+	service := NewService(store)
+
+	got, err := service.PublicSettings(context.Background(), "org_1", "integration_1")
+	if err != nil {
+		t.Fatalf("public settings: %v", err)
+	}
+	if store.integrationByIDOrgID != "org_1" || store.integrationByIDID != "integration_1" {
+		t.Fatalf("unexpected integration lookup: %#v", store)
+	}
+	if got.Output.MaxLength != MockMaxLength || got.Output.Settings != "No additional settings required" || len(got.Output.Tools) != 0 {
+		t.Fatalf("unexpected public settings: %#v", got)
+	}
+}
+
+func TestServicePublicSettingsRequiresExistingIntegration(t *testing.T) {
+	service := NewService(&recordingStore{})
+
+	_, err := service.PublicSettings(context.Background(), "org_1", "missing")
+	if !errors.Is(err, ErrIntegrationNotFound) {
+		t.Fatalf("expected ErrIntegrationNotFound, got %v", err)
+	}
+}
+
+func TestServicePublicIntegrationTriggerReturnsContractErrors(t *testing.T) {
+	t.Run("missing integration", func(t *testing.T) {
+		service := NewService(&recordingStore{})
+
+		_, err := service.PublicIntegrationTrigger(context.Background(), "org_1", "missing", TriggerRequest{MethodName: "tool"})
+		if !errors.Is(err, ErrIntegrationNotFound) {
+			t.Fatalf("expected ErrIntegrationNotFound, got %v", err)
+		}
+	})
+
+	t.Run("unknown provider", func(t *testing.T) {
+		service := NewService(&recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				ProviderIdentifier: "unknown",
+			},
+		})
+
+		_, err := service.PublicIntegrationTrigger(context.Background(), "org_1", "integration_1", TriggerRequest{MethodName: "tool"})
+		if !errors.Is(err, ErrProviderNotFound) {
+			t.Fatalf("expected ErrProviderNotFound, got %v", err)
+		}
+	})
+
+	t.Run("mock tool missing", func(t *testing.T) {
+		service := NewService(&recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				ProviderIdentifier: ProviderMock,
+			},
+		})
+
+		_, err := service.PublicIntegrationTrigger(context.Background(), "org_1", "integration_1", TriggerRequest{MethodName: "tool"})
+		if !errors.Is(err, ErrToolNotFound) {
+			t.Fatalf("expected ErrToolNotFound, got %v", err)
+		}
+	})
+}
+
+func TestServiceFunctionIntegrationReturnsContractErrors(t *testing.T) {
+	t.Run("missing integration", func(t *testing.T) {
+		service := NewService(&recordingStore{})
+
+		_, err := service.FunctionIntegration(context.Background(), "org_1", IntegrationFunctionRequest{ID: "missing", Name: "tool"})
+		if !errors.Is(err, ErrIntegrationNotFound) {
+			t.Fatalf("expected ErrIntegrationNotFound, got %v", err)
+		}
+	})
+
+	t.Run("unknown provider", func(t *testing.T) {
+		service := NewService(&recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				ProviderIdentifier: "unknown",
+			},
+		})
+
+		_, err := service.FunctionIntegration(context.Background(), "org_1", IntegrationFunctionRequest{ID: "integration_1", Name: "tool"})
+		if !errors.Is(err, ErrProviderNotFound) {
+			t.Fatalf("expected ErrProviderNotFound, got %v", err)
+		}
+	})
+
+	t.Run("mock tool missing", func(t *testing.T) {
+		store := &recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				ProviderIdentifier: ProviderMock,
+			},
+		}
+		service := NewService(store)
+
+		_, err := service.FunctionIntegration(context.Background(), "org_1", IntegrationFunctionRequest{ID: "integration_1", Name: "tool"})
+		if !errors.Is(err, ErrToolNotFound) {
+			t.Fatalf("expected ErrToolNotFound, got %v", err)
+		}
+		if store.integrationByIDOrgID != "org_1" || store.integrationByIDID != "integration_1" {
+			t.Fatalf("unexpected integration lookup: %#v", store)
+		}
+	})
+}
+
+func TestServiceExtensionRefreshValidatesIntegrationAndProvider(t *testing.T) {
+	t.Run("missing integration", func(t *testing.T) {
+		service := NewService(&recordingStore{})
+
+		_, err := service.ExtensionRefresh(context.Background(), ExtensionRefreshRequest{
+			IntegrationID:  "missing",
+			OrganizationID: "org_1",
+			InternalID:     "mock-account",
+			Provider:       ProviderMock,
+			Cookies:        "e30=",
+		})
+		if !errors.Is(err, ErrIntegrationNotFound) {
+			t.Fatalf("expected ErrIntegrationNotFound, got %v", err)
+		}
+	})
+
+	t.Run("internal id mismatch", func(t *testing.T) {
+		service := NewService(&recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				InternalID:         "other-account",
+				ProviderIdentifier: ProviderMock,
+			},
+		})
+
+		_, err := service.ExtensionRefresh(context.Background(), ExtensionRefreshRequest{
+			IntegrationID:  "integration_1",
+			OrganizationID: "org_1",
+			InternalID:     "mock-account",
+			Provider:       ProviderMock,
+			Cookies:        "e30=",
+		})
+		if !errors.Is(err, ErrIntegrationNotFound) {
+			t.Fatalf("expected ErrIntegrationNotFound, got %v", err)
+		}
+	})
+
+	t.Run("mock provider is not a chrome extension", func(t *testing.T) {
+		store := &recordingStore{
+			integrationByIDResult: &Integration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				InternalID:         "mock-account",
+				ProviderIdentifier: ProviderMock,
+			},
+		}
+		service := NewService(store)
+
+		_, err := service.ExtensionRefresh(context.Background(), ExtensionRefreshRequest{
+			IntegrationID:  "integration_1",
+			OrganizationID: "org_1",
+			InternalID:     "mock-account",
+			Provider:       ProviderMock,
+			Cookies:        "e30=",
+		})
+		if !errors.Is(err, ErrNotChromeExtension) {
+			t.Fatalf("expected ErrNotChromeExtension, got %v", err)
+		}
+		if store.integrationByIDOrgID != "org_1" || store.integrationByIDID != "integration_1" {
+			t.Fatalf("unexpected integration lookup: %#v", store)
+		}
+	})
 }
 
 func TestServiceIntegrationForOrderDelegatesToStore(t *testing.T) {
@@ -398,59 +626,126 @@ func TestServiceCustomersAndCustomerAssignments(t *testing.T) {
 	}
 }
 
+func TestServiceSaveProviderPageFetchesAndPersistsSelection(t *testing.T) {
+	store := &recordingStore{
+		integrationByIDResult: &Integration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			ProviderIdentifier: "facebook",
+			Token:              "provider-token",
+			InBetweenSteps:     true,
+		},
+	}
+	fetcher := &recordingPageFetcher{
+		page: ProviderPageInformation{
+			ID:          "page_1",
+			Picture:     "https://cdn.local/page.png",
+			Name:        "Page One",
+			AccessToken: "page-token",
+			Username:    "page.one",
+		},
+	}
+	service := NewService(store)
+	service.RegisterProviderPageFetcher("facebook", fetcher)
+
+	result, err := service.SaveProviderPage(context.Background(), "org_1", "integration_1", map[string]any{"page": "page_1"})
+	if err != nil {
+		t.Fatalf("save provider page: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected success response, got %#v", result)
+	}
+	if fetcher.token != "provider-token" || fetcher.data["page"] != "page_1" {
+		t.Fatalf("unexpected fetcher call: %#v", fetcher)
+	}
+	if store.providerPageOrgID != "org_1" || store.providerPageIntegrationID != "integration_1" || store.providerPage.ID != "page_1" || store.providerPage.AccessToken != "page-token" {
+		t.Fatalf("unexpected provider page save: %#v", store)
+	}
+}
+
+func TestServiceSaveProviderPageValidatesBetweenStepAndFetcher(t *testing.T) {
+	notBetween := NewService(&recordingStore{
+		integrationByIDResult: &Integration{
+			ID:                 "integration_1",
+			ProviderIdentifier: "facebook",
+			InBetweenSteps:     false,
+		},
+	})
+	if _, err := notBetween.SaveProviderPage(context.Background(), "org_1", "integration_1", map[string]any{}); !errors.Is(err, ErrProviderPageInvalidRequest) {
+		t.Fatalf("expected invalid request for non-between-step integration, got %v", err)
+	}
+
+	unsupported := NewService(&recordingStore{
+		integrationByIDResult: &Integration{
+			ID:                 "integration_1",
+			ProviderIdentifier: "facebook",
+			InBetweenSteps:     true,
+		},
+	})
+	if _, err := unsupported.SaveProviderPage(context.Background(), "org_1", "integration_1", map[string]any{}); !errors.Is(err, ErrProviderPageNotSupported) {
+		t.Fatalf("expected unsupported provider page selection, got %v", err)
+	}
+}
+
 type recordingStore struct {
-	upsert                UpsertIntegration
-	upsertResult          Integration
-	listOrgID             string
-	listResult            []Integration
-	orderLookupID         string
-	orderLookupOrder      string
-	orderLookupUserID     string
-	orderLookupOrgID      string
-	orderIntegration      *OrderIntegration
-	providerOrgID         string
-	providerIntegrationID string
-	providerIdentifier    string
-	mentionsPlatform      string
-	mentionsQuery         string
-	mentionsResult        []Mention
-	settingsOrgID         string
-	settingsIntegrationID string
-	settings              string
-	timeOrgID             string
-	timeIntegrationID     string
-	times                 []PostingTime
-	timeResult            UpdateResult
-	disabledOrgID         string
-	disabledIntegrationID string
-	disabled              bool
-	deleteOrgID           string
-	deleteIntegrationID   string
-	nameOrgID             string
-	nameIntegrationID     string
-	nameRequest           NameAndURLRequest
-	nameResult            UpdateResult
-	plugsOrgID            string
-	plugsIntegrationID    string
-	plugsResult           []Plug
-	plugOrgID             string
-	plugIntegrationID     string
-	plugRequest           PlugRequest
-	plugMutation          PlugMutationResult
-	plugActivationOrgID   string
-	plugActivationID      string
-	plugActivationStatus  bool
-	plugActivation        PlugActivationResult
-	customersOrgID        string
-	customersResult       []Customer
-	groupOrgID            string
-	groupIntegrationID    string
-	group                 string
-	groupResult           UpdateResult
-	customerOrgID         string
-	customerIntegrationID string
-	customerName          string
-	customerResult        UpdateResult
+	upsert                    UpsertIntegration
+	upsertResult              Integration
+	listOrgID                 string
+	listResult                []Integration
+	integrationByIDOrgID      string
+	integrationByIDID         string
+	integrationByIDResult     *Integration
+	orderLookupID             string
+	orderLookupOrder          string
+	orderLookupUserID         string
+	orderLookupOrgID          string
+	orderIntegration          *OrderIntegration
+	providerOrgID             string
+	providerIntegrationID     string
+	providerIdentifier        string
+	mentionsPlatform          string
+	mentionsQuery             string
+	mentionsResult            []Mention
+	settingsOrgID             string
+	settingsIntegrationID     string
+	settings                  string
+	timeOrgID                 string
+	timeIntegrationID         string
+	times                     []PostingTime
+	timeResult                UpdateResult
+	disabledOrgID             string
+	disabledIntegrationID     string
+	disabled                  bool
+	deleteOrgID               string
+	deleteIntegrationID       string
+	nameOrgID                 string
+	nameIntegrationID         string
+	nameRequest               NameAndURLRequest
+	nameResult                UpdateResult
+	plugsOrgID                string
+	plugsIntegrationID        string
+	plugsResult               []Plug
+	plugOrgID                 string
+	plugIntegrationID         string
+	plugRequest               PlugRequest
+	plugMutation              PlugMutationResult
+	plugActivationOrgID       string
+	plugActivationID          string
+	plugActivationStatus      bool
+	plugActivation            PlugActivationResult
+	customersOrgID            string
+	customersResult           []Customer
+	groupOrgID                string
+	groupIntegrationID        string
+	group                     string
+	groupResult               UpdateResult
+	customerOrgID             string
+	customerIntegrationID     string
+	customerName              string
+	customerResult            UpdateResult
+	providerPageOrgID         string
+	providerPageIntegrationID string
+	providerPage              ProviderPageInformation
 }
 
 func (s *recordingStore) UpsertIntegration(_ context.Context, req UpsertIntegration) (Integration, error) {
@@ -464,6 +759,12 @@ func (s *recordingStore) UpsertIntegration(_ context.Context, req UpsertIntegrat
 func (s *recordingStore) ListByOrganization(_ context.Context, orgID string) ([]Integration, error) {
 	s.listOrgID = orgID
 	return s.listResult, nil
+}
+
+func (s *recordingStore) IntegrationByID(_ context.Context, orgID string, id string) (*Integration, error) {
+	s.integrationByIDOrgID = orgID
+	s.integrationByIDID = id
+	return s.integrationByIDResult, nil
 }
 
 func (s *recordingStore) IntegrationForOrder(_ context.Context, id string, order string, userID string, orgID string) (*OrderIntegration, error) {
@@ -557,4 +858,23 @@ func (s *recordingStore) UpdateCustomerName(_ context.Context, orgID string, id 
 	s.customerIntegrationID = id
 	s.customerName = name
 	return s.customerResult, nil
+}
+
+func (s *recordingStore) SaveProviderPage(_ context.Context, orgID string, integrationID string, page ProviderPageInformation) error {
+	s.providerPageOrgID = orgID
+	s.providerPageIntegrationID = integrationID
+	s.providerPage = page
+	return nil
+}
+
+type recordingPageFetcher struct {
+	page  ProviderPageInformation
+	token string
+	data  map[string]any
+}
+
+func (f *recordingPageFetcher) FetchPageInformation(_ context.Context, token string, data map[string]any) (ProviderPageInformation, error) {
+	f.token = token
+	f.data = data
+	return f.page, nil
 }

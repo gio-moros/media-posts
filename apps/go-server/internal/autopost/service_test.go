@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 func TestServiceCreateStoresIntegrationJSONAndStartsWorkflow(t *testing.T) {
@@ -66,6 +68,50 @@ func TestServiceLoadXMLReturnsLatestRSSItem(t *testing.T) {
 	}
 }
 
+func TestServiceRunAutopostCreatesDraftAndUpdatesLastURL(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<rss><channel><item><link>https://example.com/new</link><pubDate>Wed, 17 Jun 2026 10:00:00 +0000</pubDate><description><![CDATA[<p>Feed description</p>]]></description></item></channel></rss>`))
+	}))
+	defer feed.Close()
+
+	content := "Static intro"
+	store := &memoryStore{row: AutoPost{
+		ID:              "autopost_1",
+		OrganizationID:  "org_1",
+		Title:           "RSS",
+		Content:         &content,
+		URL:             feed.URL,
+		LastURL:         "https://example.com/old",
+		Active:          true,
+		GenerateContent: false,
+		Integrations:    `[{"id":"integration_1"}]`,
+	}}
+	postCreator := &memoryPostCreator{slot: "2026-06-17T11:00:00"}
+	service := NewService(store)
+	service.SetPostCreator(postCreator)
+	service.idGen = func() string { return "order_1" }
+
+	if err := service.RunAutopost(context.Background(), "autopost_1"); err != nil {
+		t.Fatalf("run autopost: %v", err)
+	}
+
+	if store.updatedLastURL != "https://example.com/new" {
+		t.Fatalf("expected last URL update, got %q", store.updatedLastURL)
+	}
+	if postCreator.orgID != "org_1" || postCreator.creationMethod != "AUTOPOST" {
+		t.Fatalf("unexpected create target: %#v", postCreator)
+	}
+	if postCreator.request.Type != "draft" || postCreator.request.Order != "order_1" || postCreator.request.Date != "2026-06-17T11:00:00" {
+		t.Fatalf("unexpected create request: %#v", postCreator.request)
+	}
+	if len(postCreator.request.Posts) != 1 || postCreator.request.Posts[0].Integration.ID != "integration_1" {
+		t.Fatalf("unexpected integration posts: %#v", postCreator.request.Posts)
+	}
+	if got := postCreator.request.Posts[0].Value[0].Content; got != "Static intro\n\nhttps://example.com/new" {
+		t.Fatalf("unexpected autopost content %q", got)
+	}
+}
+
 func TestServiceRejectsInvalidAutopost(t *testing.T) {
 	service := NewService(&memoryStore{})
 	if _, err := service.Create(context.Background(), "org_1", Request{Title: "RSS", URL: "file:///etc/passwd"}); err == nil {
@@ -74,14 +120,20 @@ func TestServiceRejectsInvalidAutopost(t *testing.T) {
 }
 
 type memoryStore struct {
-	row     AutoPost
-	saved   SaveRequest
-	active  bool
-	deleted string
+	row            AutoPost
+	saved          SaveRequest
+	active         bool
+	deleted        string
+	updatedLastURL string
+	integrations   []posts.Integration
 }
 
 func (s *memoryStore) List(_ context.Context, _ string) ([]AutoPost, error) {
 	return []AutoPost{s.row}, nil
+}
+
+func (s *memoryStore) Get(_ context.Context, _ string) (*AutoPost, error) {
+	return &s.row, nil
 }
 
 func (s *memoryStore) Create(_ context.Context, _ string, req SaveRequest) (MutationResult, error) {
@@ -98,6 +150,34 @@ func (s *memoryStore) ChangeActive(_ context.Context, _ string, _ string, active
 	s.active = active
 	s.row.Active = active
 	return s.row, nil
+}
+
+func (s *memoryStore) UpdateLastURL(_ context.Context, _ string, lastURL string) error {
+	s.updatedLastURL = lastURL
+	s.row.LastURL = lastURL
+	return nil
+}
+
+func (s *memoryStore) ActiveIntegrations(_ context.Context, _ string) ([]posts.Integration, error) {
+	return s.integrations, nil
+}
+
+type memoryPostCreator struct {
+	orgID          string
+	request        posts.CreatePostRequest
+	creationMethod string
+	slot           string
+}
+
+func (p *memoryPostCreator) CreatePost(_ context.Context, orgID string, req posts.CreatePostRequest, creationMethod string) ([]posts.CreatePostResult, error) {
+	p.orgID = orgID
+	p.request = req
+	p.creationMethod = creationMethod
+	return []posts.CreatePostResult{{PostID: "post_1", Integration: "integration_1"}}, nil
+}
+
+func (p *memoryPostCreator) FindSlot(_ context.Context, _ string, _ string) string {
+	return p.slot
 }
 
 type memoryWorkflow struct {

@@ -3,9 +3,13 @@ package media
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,6 +94,91 @@ func TestServiceUploadFromURLFetchesWritesAndSavesRow(t *testing.T) {
 	expectedPath := "http://frontend.local/uploads/2026/06/17/remote123.png"
 	if got.Path != expectedPath || store.savedName != "remote123.png" || store.savedOriginalName != "source.png" {
 		t.Fatalf("unexpected upload from url result=%#v store=%#v", got, store)
+	}
+}
+
+func TestServiceGenerateImageReturnsDataURLAndCanPersistPromptImage(t *testing.T) {
+	store := &recordingStore{}
+	service := NewService(store, t.TempDir(), "http://frontend.local", "")
+	service.now = func() time.Time { return time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC) }
+	service.idGen = func() string { return "generated123" }
+
+	dataURL := service.GenerateImageDataURL(context.Background(), "launch image")
+	if !strings.HasPrefix(dataURL.Output, "data:image/png;base64,") {
+		t.Fatalf("expected generated PNG data URL, got %#v", dataURL)
+	}
+
+	row, err := service.GenerateImageWithPrompt(context.Background(), "org_1", "launch image")
+	if err != nil {
+		t.Fatalf("generate image with prompt: %v", err)
+	}
+	expectedPath := "http://frontend.local/uploads/2026/06/17/generated123.png"
+	if row.Path != expectedPath || store.savedOrgID != "org_1" || store.savedName != "generated123.png" || store.savedOriginalName != "generated-image.png" {
+		t.Fatalf("unexpected generated image row=%#v store=%#v", row, store)
+	}
+}
+
+func TestServiceGenerateImageUsesConfiguredGenerator(t *testing.T) {
+	store := &recordingStore{}
+	generated := tinyPNG()
+	service := NewService(store, t.TempDir(), "http://frontend.local", "")
+	service.now = func() time.Time { return time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC) }
+	service.idGen = func() string { return "generated456" }
+	service.SetImageGenerator(&fakeImageGenerator{image: generated})
+
+	dataURL := service.GenerateImageDataURL(context.Background(), "launch image")
+	if dataURL.Output != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(generated) {
+		t.Fatalf("expected generated image data URL, got %#v", dataURL)
+	}
+
+	row, err := service.GenerateImageWithPrompt(context.Background(), "org_1", "launch image")
+	if err != nil {
+		t.Fatalf("generate image with prompt: %v", err)
+	}
+	if row.Path != "http://frontend.local/uploads/2026/06/17/generated456.png" || store.savedName != "generated456.png" {
+		t.Fatalf("unexpected generated image row=%#v store=%#v", row, store)
+	}
+}
+
+func TestServiceGenerateImageFallsBackWhenGeneratorFails(t *testing.T) {
+	service := NewService(&recordingStore{}, t.TempDir(), "", "")
+	service.SetImageGenerator(&fakeImageGenerator{err: ErrImageGeneration})
+
+	dataURL := service.GenerateImageDataURL(context.Background(), "launch image")
+	if dataURL.Output != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(localGeneratedPNG()) {
+		t.Fatalf("expected local fallback image, got %#v", dataURL)
+	}
+}
+
+func TestOpenAIImageGeneratorUsesImageGenerationAPI(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.String() != "https://api.openai.com/v1/images/generations" {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
+		}
+		if req.Header.Get("Authorization") != "Bearer sk-test" {
+			t.Fatalf("unexpected auth header: %q", req.Header.Get("Authorization"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if body["model"] != "gpt-image-1" || body["prompt"] != "launch image" || body["size"] != "1024x1024" {
+			t.Fatalf("unexpected request body: %#v", body)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(tinyPNG()) + `"}]}`)),
+		}, nil
+	})}
+	generator := NewOpenAIImageGeneratorWithHTTPClient("sk-test", "", client)
+
+	got, err := generator.Generate(context.Background(), "launch image")
+	if err != nil {
+		t.Fatalf("generate image: %v", err)
+	}
+	if !bytes.Equal(got, tinyPNG()) {
+		t.Fatalf("unexpected generated image bytes: %#v", got)
 	}
 }
 
@@ -246,6 +335,11 @@ type fakeURLFetcher struct {
 	err  error
 }
 
+type fakeImageGenerator struct {
+	image []byte
+	err   error
+}
+
 type fakeMultipartClient struct {
 	createdKey         string
 	createdContentType string
@@ -253,11 +347,24 @@ type fakeMultipartClient struct {
 	completedKey       string
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
 func (f fakeURLFetcher) Fetch(_ context.Context, _ string, _ int64) (FetchedRemoteFile, error) {
 	if f.err != nil {
 		return FetchedRemoteFile{}, f.err
 	}
 	return f.file, nil
+}
+
+func (f *fakeImageGenerator) Generate(_ context.Context, _ string) ([]byte, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.image, nil
+}
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func (f *fakeMultipartClient) CreateMultipartUpload(_ context.Context, key string, contentType string, fileHash string) (CreateMultipartUploadResponse, error) {

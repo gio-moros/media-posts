@@ -109,6 +109,50 @@ func TestPostgresStoreOrganizationIDByCustomerID(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreOrganizationPaymentID(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE("paymentId", '') FROM "Organization" WHERE id = $1 LIMIT 1`)).
+		WithArgs("org_1").
+		WillReturnRows(sqlmock.NewRows([]string{"paymentId"}).AddRow("cus_1"))
+
+	store := NewPostgresStore(db)
+	got, err := store.OrganizationPaymentID(context.Background(), "org_1")
+	if err != nil {
+		t.Fatalf("organization payment id: %v", err)
+	}
+	if got != "cus_1" {
+		t.Fatalf("expected cus_1, got %q", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreUpdateOrganizationPaymentID(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "Organization" SET "paymentId" = $2, "updatedAt" = NOW() WHERE id = $1`)).
+		WithArgs("org_1", "cus_1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	store := NewPostgresStore(db)
+	if err := store.UpdateOrganizationPaymentID(context.Background(), "org_1", "cus_1"); err != nil {
+		t.Fatalf("update organization payment id: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreActiveIntegrationCount(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

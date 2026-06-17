@@ -8,7 +8,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/autopost"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/email"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 	postizworker "github.com/gitroomhq/postiz-app/apps/go-server/internal/worker"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"go.temporal.io/sdk/client"
@@ -37,16 +40,74 @@ func main() {
 	}
 	defer temporalClient.Close()
 
+	postStore := posts.NewPostgresStore(db)
+	postService := posts.NewService(postStore)
+	autopostService := autopost.NewService(autopost.NewPostgresStore(db))
+	autopostService.SetPostCreator(postService)
 	publisher := postizworker.NewPublisher(postizworker.NewPostgresStore(db))
-	activities := postizworker.NewActivities(publisher)
-	worker := temporalworker.New(temporalClient, postizworker.MainTaskQueue, temporalworker.Options{})
-	worker.RegisterWorkflow(postizworker.PostWorkflow)
-	worker.RegisterActivity(activities)
+	if cfg.TelegramToken != "" {
+		publisher.RegisterProvider("telegram", postizworker.NewTelegramPublisher(postizworker.TelegramPublisherConfig{
+			BotToken: cfg.TelegramToken,
+			BaseURL:  cfg.TelegramAPIBaseURL,
+		}))
+	}
+	publisher.RegisterProvider("moltbook", postizworker.NewMoltbookPublisher(postizworker.MoltbookPublisherConfig{
+		APIBaseURL: cfg.MoltbookAPIBaseURL,
+	}))
+	emailService := email.NewService(email.Config{
+		Provider:     cfg.EmailProvider,
+		FromName:     cfg.EmailFromName,
+		FromAddress:  cfg.EmailFromAddress,
+		ResendAPIKey: cfg.ResendAPIKey,
+		SMTPHost:     cfg.EmailHost,
+		SMTPPort:     cfg.EmailPort,
+		SMTPSecure:   cfg.EmailSecure,
+		SMTPUser:     cfg.EmailUser,
+		SMTPPassword: cfg.EmailPass,
+	})
+	publisher.SetEmailSender(emailService)
+	publisher.SetDigestEmailNotifier(postizworker.NewTemporalDigestEmailNotifier(temporalClient))
+	publisher.SetStreakNotifier(postizworker.NewTemporalStreakNotifier(temporalClient))
+	activities := postizworker.NewActivitiesWithAutopost(publisher, autopostService)
+	workflowWorker := temporalworker.New(temporalClient, postizworker.MainTaskQueue, temporalworker.Options{})
+	workflowWorker.RegisterWorkflow(postizworker.PostWorkflow)
+	workflowWorker.RegisterWorkflow(postizworker.AutoPostWorkflow)
+	workflowWorker.RegisterWorkflow(postizworker.DigestEmailWorkflow)
+	workflowWorker.RegisterWorkflow(postizworker.StreakWorkflow)
+	workflowWorker.RegisterActivity(activities)
 
-	logger.Info("worker listening", "task_queue", postizworker.MainTaskQueue, "temporal_address", cfg.TemporalAddress, "temporal_namespace", cfg.TemporalNS)
-	if err := worker.Run(temporalworker.InterruptCh()); err != nil {
+	activityWorkers, err := startActivityWorkers(temporalClient, activities, cfg.WorkerTaskQueues)
+	if err != nil {
+		logger.Error("activity worker start failed", "error", err)
+		os.Exit(1)
+	}
+	defer stopWorkers(activityWorkers)
+
+	logger.Info("worker listening", "workflow_task_queue", postizworker.MainTaskQueue, "activity_task_queues", postizworker.ProviderActivityTaskQueues(cfg.WorkerTaskQueues), "temporal_address", cfg.TemporalAddress, "temporal_namespace", cfg.TemporalNS)
+	if err := workflowWorker.Run(temporalworker.InterruptCh()); err != nil {
 		logger.Error("worker stopped", "error", err)
 		os.Exit(1)
+	}
+}
+
+func startActivityWorkers(temporalClient client.Client, activities *postizworker.Activities, configuredQueues []string) ([]temporalworker.Worker, error) {
+	queues := postizworker.ProviderActivityTaskQueues(configuredQueues)
+	workers := make([]temporalworker.Worker, 0, len(queues))
+	for _, queue := range queues {
+		activityWorker := temporalworker.New(temporalClient, queue, temporalworker.Options{})
+		activityWorker.RegisterActivity(activities)
+		if err := activityWorker.Start(); err != nil {
+			stopWorkers(workers)
+			return nil, err
+		}
+		workers = append(workers, activityWorker)
+	}
+	return workers, nil
+}
+
+func stopWorkers(workers []temporalworker.Worker) {
+	for index := len(workers) - 1; index >= 0; index-- {
+		workers[index].Stop()
 	}
 }
 

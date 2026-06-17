@@ -160,10 +160,26 @@ func (m mediaRoutes) generateVideoAllowed(w http.ResponseWriter, r *http.Request
 }
 
 func (m mediaRoutes) generateImage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := resolveAuthContext(w, r, m.cfg, m.resolver); !ok {
+	authContext, ok := resolveAuthContext(w, r, m.cfg, m.resolver)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, false)
+
+	var req media.GenerateImageRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+	if r.URL.Path == "/media/generate-image-with-prompt" {
+		row, err := m.service.GenerateImageWithPrompt(r.Context(), authContext.Organization.ID, req.Prompt)
+		if err != nil {
+			writeUploadError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, row)
+		return
+	}
+	writeJSON(w, http.StatusOK, m.service.GenerateImageDataURL(r.Context(), req.Prompt))
 }
 
 func (m mediaRoutes) emptyObject(w http.ResponseWriter, r *http.Request) {

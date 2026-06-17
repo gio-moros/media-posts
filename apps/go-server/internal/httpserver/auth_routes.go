@@ -24,6 +24,7 @@ type authRequest struct {
 	Password          string `json:"password"`
 	RepeatPassword    string `json:"repeatPassword"`
 	Company           string `json:"company"`
+	ProviderToken     string `json:"providerToken"`
 	DatafastVisitorID string `json:"datafast_visitor_id"`
 	Code              string `json:"code"`
 	Token             string `json:"token"`
@@ -65,7 +66,17 @@ func (a authRoutes) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Provider != account.ProviderLocal {
-		writeTextError(w, http.StatusBadRequest, errUnsupportedProvider())
+		result, err := a.service.LoginProvider(r.Context(), account.LoginProviderRequest{
+			Provider:      req.Provider,
+			ProviderToken: req.ProviderToken,
+		})
+		if err != nil {
+			writeAuthProviderError(w, err)
+			return
+		}
+		a.setAuthCookieAndHeader(w, result.JWT)
+		w.Header().Set("reload", "true")
+		writeJSON(w, http.StatusOK, map[string]bool{"login": true})
 		return
 	}
 
@@ -90,7 +101,12 @@ func (a authRoutes) forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"forgot": false})
+	forgot, err := a.service.ForgotPassword(r.Context(), req.Email)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]bool{"forgot": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"forgot": forgot})
 }
 
 func (a authRoutes) forgotReturn(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +148,26 @@ func (a authRoutes) oauthLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeTextError(w, http.StatusNotImplemented, errors.New("auth OAuth provider link generation is not implemented in the Go migration yet"))
+	if strings.EqualFold(provider, account.ProviderWallet) {
+		link, err := a.service.CreateWalletChallenge(r.Context(), r.URL.Query().Get("publicKey"))
+		if err != nil {
+			writeTextError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(link))
+		return
+	}
+
+	link, err := authOAuthLink(a.cfg, provider, r.URL.Query())
+	if err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(link))
 }
 
 func (a authRoutes) activate(w http.ResponseWriter, r *http.Request) {
@@ -164,10 +199,16 @@ func (a authRoutes) resendActivation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": false,
-		"message": "activation email delivery is not implemented in the Go migration yet",
-	})
+	success, message, err := a.service.ResendActivationEmail(r.Context(), req.Email)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	if !success {
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": message})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 func (a authRoutes) oauthExists(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +224,19 @@ func (a authRoutes) oauthExists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeTextError(w, http.StatusNotImplemented, errors.New("auth OAuth provider account lookup is not implemented in the Go migration yet"))
+	result, err := a.service.CheckOAuthExists(r.Context(), provider, req.Code, req.RedirectURI)
+	if err != nil {
+		writeAuthProviderError(w, err)
+		return
+	}
+	if result.Token != "" {
+		writeJSON(w, http.StatusOK, map[string]string{"token": result.Token})
+		return
+	}
+
+	a.setAuthCookieAndHeader(w, result.JWT)
+	w.Header().Set("reload", "true")
+	writeJSON(w, http.StatusOK, map[string]bool{"login": true})
 }
 
 func (a authRoutes) register(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +246,24 @@ func (a authRoutes) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Provider != account.ProviderLocal {
-		writeTextError(w, http.StatusBadRequest, errUnsupportedProvider())
+		result, err := a.service.RegisterProvider(r.Context(), account.RegisterProviderRequest{
+			Provider:      req.Provider,
+			ProviderToken: req.ProviderToken,
+			Company:       req.Company,
+			IPAddress:     realIP(r),
+			UserAgent:     r.UserAgent(),
+		})
+		if err != nil {
+			writeAuthProviderError(w, err)
+			return
+		}
+
+		a.setAuthCookieAndHeader(w, result.JWT)
+		if result.OrganizationID != "" {
+			a.setShowOrgCookieAndHeader(w, result.OrganizationID)
+		}
+		w.Header().Set("onboarding", "true")
+		writeJSON(w, http.StatusOK, map[string]bool{"register": true})
 		return
 	}
 
@@ -287,11 +357,60 @@ func realIP(r *http.Request) string {
 	return host
 }
 
+func authOAuthLink(cfg config.Config, provider string, query url.Values) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(provider)) {
+	case "GITHUB":
+		redirectURI := strings.TrimRight(cfg.FrontendURL, "/") + "/settings"
+		values := url.Values{}
+		values.Set("client_id", cfg.GitHubClientID)
+		values.Set("scope", "user:email")
+		values.Set("redirect_uri", redirectURI)
+		return "https://github.com/login/oauth/authorize?" + values.Encode(), nil
+	case "GOOGLE":
+		redirectURI := strings.TrimSpace(query.Get("redirect_uri"))
+		if redirectURI == "" {
+			redirectURI = strings.TrimRight(cfg.FrontendURL, "/") + "/integrations/social/youtube"
+		}
+		values := url.Values{}
+		values.Set("access_type", "online")
+		values.Set("prompt", "consent")
+		values.Set("state", "login")
+		values.Set("redirect_uri", redirectURI)
+		values.Set("scope", "https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email")
+		values.Set("response_type", "code")
+		values.Set("client_id", cfg.YouTubeClientID)
+		return "https://accounts.google.com/o/oauth2/v2/auth?" + values.Encode(), nil
+	case account.ProviderGeneric:
+		if cfg.PostizOAuthAuthURL == "" ||
+			cfg.PostizOAuthClientID == "" ||
+			cfg.PostizOAuthSecret == "" ||
+			cfg.PostizOAuthTokenURL == "" ||
+			cfg.PostizOAuthUserURL == "" ||
+			cfg.FrontendURL == "" {
+			return "", errors.New("POSTIZ_OAUTH environment variables are not set")
+		}
+		values := url.Values{}
+		values.Set("client_id", cfg.PostizOAuthClientID)
+		values.Set("scope", "openid profile email")
+		values.Set("response_type", "code")
+		values.Set("redirect_uri", strings.TrimRight(cfg.FrontendURL, "/")+"/settings")
+		return cfg.PostizOAuthAuthURL + "?" + values.Encode(), nil
+	case "FARCASTER":
+		return "", nil
+	default:
+		return "", errors.New("Auth provider " + strings.ToUpper(strings.TrimSpace(provider)) + " not found")
+	}
+}
+
 func writeTextError(w http.ResponseWriter, status int, err error) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	http.Error(w, err.Error(), status)
 }
 
-func errUnsupportedProvider() error {
-	return account.ErrInvalidCredentials
+func writeAuthProviderError(w http.ResponseWriter, err error) {
+	if errors.Is(err, account.ErrAuthProviderTokenExchangeUnsupported) {
+		writeTextError(w, http.StatusNotImplemented, err)
+		return
+	}
+	writeTextError(w, http.StatusBadRequest, err)
 }

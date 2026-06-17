@@ -77,6 +77,20 @@ func (s *PostgresStore) OrganizationIDByCustomerID(ctx context.Context, customer
 	return id, err
 }
 
+func (s *PostgresStore) OrganizationPaymentID(ctx context.Context, orgID string) (string, error) {
+	var paymentID string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE("paymentId", '') FROM "Organization" WHERE id = $1 LIMIT 1`, orgID).Scan(&paymentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return paymentID, err
+}
+
+func (s *PostgresStore) UpdateOrganizationPaymentID(ctx context.Context, orgID string, paymentID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE "Organization" SET "paymentId" = $2, "updatedAt" = NOW() WHERE id = $1`, orgID, paymentID)
+	return err
+}
+
 func (s *PostgresStore) ActiveIntegrationCount(ctx context.Context, orgID string) (int, error) {
 	const query = `SELECT COUNT(*) FROM "Integration" WHERE "organizationId" = $1 AND disabled = false AND "deletedAt" IS NULL`
 	var total int

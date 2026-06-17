@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,30 +83,86 @@ func TestPostCreateReturnsPostMappings(t *testing.T) {
 	}
 }
 
-func TestPostGeneratorRoutesReturnExplicitAdapterGaps(t *testing.T) {
+func TestPostGeneratorDraftCreatesDraftPosts(t *testing.T) {
 	const secret = "postiz-secret"
-	handler := postRoutesTestHandler(config.Config{JWTSecret: secret}, integrationRouteResolver(secret), posts.NewService(&postRouteStore{}))
-	token := mustRouteJWT(t, secret, "user_1")
+	store := &postRouteStore{
+		integrations: map[string]posts.Integration{
+			"integration_1": {
+				ID:                 "integration_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			},
+		},
+		activeIntegrations: []posts.Integration{
+			{
+				ID:                 "integration_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			},
+		},
+		upsertResults: []posts.PostRow{{ID: "post_1"}, {ID: "post_2"}},
+	}
+	service := posts.NewService(store)
+	handler := postRoutesTestHandler(config.Config{JWTSecret: secret}, integrationRouteResolver(secret), service)
 
-	for _, tc := range []struct {
-		name string
-		path string
-		body string
-	}{
-		{name: "draft", path: "/posts/generator/draft", body: `{"posts":[]}`},
-		{name: "stream", path: "/posts/generator", body: `{"topic":"launch"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
-			request.Header.Set("auth", token)
+	request := httptest.NewRequest(http.MethodPost, "/posts/generator/draft", bytes.NewBufferString(`{"week":25,"year":2026,"postId":"source_1","posts":[{"list":[{"post":"Generated post"}]}]}`))
+	request.Header.Set("auth", mustRouteJWT(t, secret, "user_1"))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
 
-			handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	if store.activeIntegrationsOrgID != "org_1" {
+		t.Fatalf("expected org_1 active integration lookup, got %q", store.activeIntegrationsOrgID)
+	}
+	if len(store.upserts) != 2 || store.upserts[0].State != posts.StateDraft || store.upserts[0].Content != "Generated post" {
+		t.Fatalf("unexpected generated draft upserts: %#v", store.upserts)
+	}
+	if strings.TrimSpace(response.Body.String()) != `{}` {
+		t.Fatalf("unexpected response body: %q", response.Body.String())
+	}
+}
 
-			if response.Code != http.StatusNotImplemented {
-				t.Fatalf("expected status %d, got %d with body %q", http.StatusNotImplemented, response.Code, response.Body.String())
-			}
-		})
+func TestPostGeneratorStreamReturnsFrontendEventContract(t *testing.T) {
+	const secret = "postiz-secret"
+	service := posts.NewService(&postRouteStore{})
+	handler := postRoutesTestHandler(config.Config{JWTSecret: secret}, integrationRouteResolver(secret), service)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/posts/generator", bytes.NewBufferString(`{"research":"Launch notes need a useful social summary. Include one clear lesson.","format":"thread_short","tone":"personal","isPicture":false}`))
+	request.Header.Set("auth", mustRouteJWT(t, secret, "user_1"))
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	lines := strings.Split(strings.TrimSpace(response.Body.String()), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected newline-delimited generator events, got %q", response.Body.String())
+	}
+	var first posts.GeneratorEvent
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatalf("decode first event: %v", err)
+	}
+	if first.Name != "agent" {
+		t.Fatalf("expected first event agent, got %#v", first)
+	}
+	var last struct {
+		Name string `json:"name"`
+		Data struct {
+			Output posts.GeneratorOutput `json:"output"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatalf("decode last event: %v", err)
+	}
+	if last.Name != "post-time" || len(last.Data.Output.Content) < 2 || last.Data.Output.Hook == "" {
+		t.Fatalf("unexpected final event: %#v", last)
+	}
+	if _, err := time.Parse("2006-01-02T15:04:05", last.Data.Output.Date); err != nil {
+		t.Fatalf("unexpected generator date %q: %v", last.Data.Output.Date, err)
 	}
 }
 
@@ -813,56 +870,58 @@ func postRouteResolver(secret string, superAdmin bool) *account.ContextResolver 
 }
 
 type postRouteStore struct {
-	integrations        map[string]posts.Integration
-	upserts             []posts.UpsertPost
-	upsertResults       []posts.PostRow
-	calendarOrgID       string
-	calendarQuery       posts.CalendarQuery
-	calendarResult      []posts.PostRow
-	listOrgID           string
-	listQuery           posts.ListQuery
-	listResult          posts.ListResult
-	oldPostsOrgID       string
-	oldPostsDate        string
-	oldPostsResult      []posts.PostRow
-	detailGroupOrgID    string
-	detailGroup         string
-	detailByGroup       map[string][]posts.PostRow
-	detailIDOrgID       string
-	detailID            string
-	detailByID          map[string][]posts.PostRow
-	publicPostID        string
-	publicByID          map[string][]posts.PostRow
-	errorPostIDs        []string
-	errorsResult        []posts.PostError
-	deleteOrgID         string
-	deleteGroup         string
-	deletedPostByGroup  map[string]*posts.DeletedPost
-	changeDateOrgID     string
-	changeDatePostID    string
-	changeDateValue     time.Time
-	changeDateAction    string
-	changeDateResult    posts.PostRow
-	updateReleaseOrgID  string
-	updateReleasePostID string
-	updateReleaseID     string
-	updateReleaseResult posts.PostRow
-	changeStatusOrgID   string
-	changeStatusPostID  string
-	changeStatusState   string
-	changeStatusResult  posts.PostRow
-	tags                []posts.Tag
-	tagsOrgID           string
-	createTagOrgID      string
-	createTagRequest    posts.TagRequest
-	createTagResult     posts.Tag
-	editTagOrgID        string
-	editTagID           string
-	editTagRequest      posts.TagRequest
-	editTagResult       posts.Tag
-	deleteTagOrgID      string
-	deleteTagID         string
-	deleteTagResult     posts.Tag
+	integrations            map[string]posts.Integration
+	activeIntegrations      []posts.Integration
+	activeIntegrationsOrgID string
+	upserts                 []posts.UpsertPost
+	upsertResults           []posts.PostRow
+	calendarOrgID           string
+	calendarQuery           posts.CalendarQuery
+	calendarResult          []posts.PostRow
+	listOrgID               string
+	listQuery               posts.ListQuery
+	listResult              posts.ListResult
+	oldPostsOrgID           string
+	oldPostsDate            string
+	oldPostsResult          []posts.PostRow
+	detailGroupOrgID        string
+	detailGroup             string
+	detailByGroup           map[string][]posts.PostRow
+	detailIDOrgID           string
+	detailID                string
+	detailByID              map[string][]posts.PostRow
+	publicPostID            string
+	publicByID              map[string][]posts.PostRow
+	errorPostIDs            []string
+	errorsResult            []posts.PostError
+	deleteOrgID             string
+	deleteGroup             string
+	deletedPostByGroup      map[string]*posts.DeletedPost
+	changeDateOrgID         string
+	changeDatePostID        string
+	changeDateValue         time.Time
+	changeDateAction        string
+	changeDateResult        posts.PostRow
+	updateReleaseOrgID      string
+	updateReleasePostID     string
+	updateReleaseID         string
+	updateReleaseResult     posts.PostRow
+	changeStatusOrgID       string
+	changeStatusPostID      string
+	changeStatusState       string
+	changeStatusResult      posts.PostRow
+	tags                    []posts.Tag
+	tagsOrgID               string
+	createTagOrgID          string
+	createTagRequest        posts.TagRequest
+	createTagResult         posts.Tag
+	editTagOrgID            string
+	editTagID               string
+	editTagRequest          posts.TagRequest
+	editTagResult           posts.Tag
+	deleteTagOrgID          string
+	deleteTagID             string
+	deleteTagResult         posts.Tag
 }
 
 func (s *postRouteStore) IntegrationByID(_ context.Context, orgID string, integrationID string) (*posts.Integration, error) {
@@ -872,6 +931,19 @@ func (s *postRouteStore) IntegrationByID(_ context.Context, orgID string, integr
 	}
 	integration.OrganizationID = orgID
 	return &integration, nil
+}
+
+func (s *postRouteStore) ActiveIntegrations(_ context.Context, orgID string) ([]posts.Integration, error) {
+	s.activeIntegrationsOrgID = orgID
+	if s.activeIntegrations != nil {
+		return s.activeIntegrations, nil
+	}
+	rows := make([]posts.Integration, 0, len(s.integrations))
+	for _, integration := range s.integrations {
+		integration.OrganizationID = orgID
+		rows = append(rows, integration)
+	}
+	return rows, nil
 }
 
 func (s *postRouteStore) UpsertPost(_ context.Context, req posts.UpsertPost) (posts.PostRow, error) {

@@ -48,6 +48,34 @@ func TestPostgresStoreListByOrganizationMapsIntegrationRows(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreIntegrationByIDFiltersOrganizationAndActiveChannel(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	query := `SELECT i.id, i."internalId", i."organizationId", i.name, COALESCE(i.picture, ''), i."providerIdentifier", i.type, i.token, i.disabled, COALESCE(i."refreshToken", ''), COALESCE(i.profile, ''), i."inBetweenSteps", i."refreshNeeded", i."postingTimes", COALESCE(i."additionalSettings", '[]'), COALESCE(c.id, ''), COALESCE(c.name, '') FROM "Integration" i LEFT JOIN "Customer" c ON c.id = i."customerId" AND c."deletedAt" IS NULL WHERE i."organizationId" = $1 AND i.id = $2 AND i."deletedAt" IS NULL LIMIT 1`
+	mock.ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs("org_1", "integration_1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "internalId", "organizationId", "name", "picture", "providerIdentifier", "type", "token", "disabled", "refreshToken", "profile", "inBetweenSteps", "refreshNeeded", "postingTimes", "additionalSettings", "customerId", "customerName",
+		}).AddRow("integration_1", "mock-account", "org_1", "Mock Channel", "", ProviderMock, "social", "mock-token", false, "", "mock.profile", false, false, DefaultPostingTimes, "[]", "", ""))
+
+	store := NewPostgresStore(db)
+
+	got, err := store.IntegrationByID(context.Background(), "org_1", "integration_1")
+	if err != nil {
+		t.Fatalf("integration by id: %v", err)
+	}
+	if got == nil || got.ID != "integration_1" || got.OrganizationID != "org_1" || got.ProviderIdentifier != ProviderMock {
+		t.Fatalf("unexpected integration: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreUpsertIntegrationUsesPrismaUniqueKey(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -106,6 +134,45 @@ func TestPostgresStoreIntegrationForOrderChecksOrderVisibility(t *testing.T) {
 	}
 	if got == nil || got.ID != "integration_1" || got.Picture != "/picture.png" || got.ProviderIdentifier != ProviderMock {
 		t.Fatalf("unexpected order integration: %#v", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestPostgresStoreSaveProviderPageMergesDuplicatePageIntegration(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM "Integration" WHERE "organizationId" = $1 AND "internalId" = $2 LIMIT 1`)).
+		WithArgs("org_1", "page_1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("existing_1"))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "Post" SET "deletedAt" = NOW(), "updatedAt" = NOW() WHERE "organizationId" = $1 AND "integrationId" = $2 AND "deletedAt" IS NULL`)).
+		WithArgs("org_1", "integration_1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "Integration" SET "internalId" = $3, "deletedAt" = NOW(), "updatedAt" = NOW() WHERE id = $1 AND "organizationId" = $2`)).
+		WithArgs("integration_1", "org_1", "deleted_page_1_suffix").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "Integration" SET picture = NULLIF($3, ''), "internalId" = $4, name = $5, "inBetweenSteps" = false, token = $6, profile = $7, disabled = false, "deletedAt" = NULL, "updatedAt" = NOW() WHERE id = $1 AND "organizationId" = $2`)).
+		WithArgs("existing_1", "org_1", "https://cdn.local/page.png", "page_1", "Page One", "page-token", "page.one").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	store := NewPostgresStore(db)
+	store.idGenerator = func() string { return "suffix" }
+	err = store.SaveProviderPage(context.Background(), "org_1", "integration_1", ProviderPageInformation{
+		ID:          "page_1",
+		Picture:     "https://cdn.local/page.png",
+		Name:        "Page One",
+		AccessToken: "page-token",
+		Username:    "page.one",
+	})
+	if err != nil {
+		t.Fatalf("save provider page: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)

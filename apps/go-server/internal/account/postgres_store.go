@@ -63,6 +63,32 @@ func (s *PostgresStore) FindLocalUserByEmail(ctx context.Context, email string) 
 	return &user, nil
 }
 
+func (s *PostgresStore) FindProviderUserByProviderID(ctx context.Context, providerID string, provider string) (*User, error) {
+	const query = `SELECT id, email, COALESCE(password, ''), "providerName", "providerId", activated, "isSuperAdmin", COALESCE(name, ''), COALESCE("lastName", ''), timezone FROM "User" WHERE "providerId" = $1 AND "providerName" = $2 LIMIT 1`
+
+	var user User
+	err := s.db.QueryRowContext(ctx, query, providerID, provider).Scan(
+		&user.ID,
+		&user.Email,
+		&user.PasswordHash,
+		&user.ProviderName,
+		&user.ProviderID,
+		&user.Activated,
+		&user.IsSuperAdmin,
+		&user.Name,
+		&user.LastName,
+		&user.Timezone,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &user, nil
+}
+
 func (s *PostgresStore) UserByID(ctx context.Context, id string) (*User, error) {
 	const query = `SELECT id, email, COALESCE(password, ''), "providerName", activated, "isSuperAdmin", COALESCE(name, ''), COALESCE("lastName", ''), timezone FROM "User" WHERE id = $1 LIMIT 1`
 
@@ -304,6 +330,77 @@ func (s *PostgresStore) CreateLocalOrganizationAndUser(ctx context.Context, crea
 			PasswordHash: passwordHash,
 			ProviderName: ProviderLocal,
 			Activated:    create.Activated,
+			Timezone:     0,
+		},
+	}, nil
+}
+
+func (s *PostgresStore) CreateProviderOrganizationAndUser(ctx context.Context, create CreateProviderOrgUser) (CreatedOrgUser, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CreatedOrgUser{}, err
+	}
+	defer tx.Rollback()
+
+	apiKeyPlain, err := s.randomString(20)
+	if err != nil {
+		return CreatedOrgUser{}, err
+	}
+	apiKey, err := authcompat.FixedEncryption(apiKeyPlain, s.jwtSecret)
+	if err != nil {
+		return CreatedOrgUser{}, err
+	}
+
+	orgID := s.idGenerator()
+	userID := s.idGenerator()
+	userOrganizationID := s.idGenerator()
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO "Organization" (id, name, "apiKey", "allowTrial", "isTrailing", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, true, NOW(), NOW())`,
+		orgID,
+		create.Company,
+		apiKey,
+	); err != nil {
+		return CreatedOrgUser{}, err
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO "User" (id, email, password, "providerName", "providerId", timezone, ip, agent, activated, "createdAt", "updatedAt", "lastReadNotifications", "lastOnline") VALUES ($1, $2, '', $3, $4, 0, $5, $6, true, NOW(), NOW(), NOW(), NOW())`,
+		userID,
+		create.Email,
+		create.Provider,
+		create.ProviderID,
+		create.IPAddress,
+		create.UserAgent,
+	); err != nil {
+		return CreatedOrgUser{}, err
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO "UserOrganization" (id, "userId", "organizationId", role, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, NOW(), NOW())`,
+		userOrganizationID,
+		userID,
+		orgID,
+		"SUPERADMIN",
+	); err != nil {
+		return CreatedOrgUser{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return CreatedOrgUser{}, err
+	}
+
+	return CreatedOrgUser{
+		OrganizationID: orgID,
+		User: User{
+			ID:           userID,
+			Email:        create.Email,
+			ProviderName: create.Provider,
+			ProviderID:   create.ProviderID,
+			Activated:    true,
 			Timezone:     0,
 		},
 	}, nil

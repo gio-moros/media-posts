@@ -463,6 +463,48 @@ func TestServiceFindSlotReturnsNextUtcHourInPostizFormat(t *testing.T) {
 	}
 }
 
+func TestServiceGenerateStreamReturnsFrontendEventContract(t *testing.T) {
+	service := NewService(&recordingStore{})
+	service.now = func() time.Time {
+		return time.Date(2026, 6, 16, 12, 34, 56, 0, time.UTC)
+	}
+
+	got, err := service.GenerateStream(context.Background(), "org_1", GeneratorRequest{
+		Research:  "Launch notes need a useful social summary. Include one clear lesson.",
+		Format:    "thread_short",
+		Tone:      "personal",
+		IsPicture: true,
+	})
+	if err != nil {
+		t.Fatalf("generate stream: %v", err)
+	}
+	if len(got) == 0 || got[0].Name != "agent" || got[len(got)-1].Name != "post-time" {
+		t.Fatalf("unexpected event ordering: %#v", got)
+	}
+	if !generatorEventsContain(got, "generate-picture") || !generatorEventsContain(got, "upload-pictures") {
+		t.Fatalf("expected picture progress events, got %#v", got)
+	}
+	output, ok := got[len(got)-1].Data.Output.(GeneratorOutput)
+	if !ok {
+		t.Fatalf("expected final GeneratorOutput, got %#v", got[len(got)-1].Data.Output)
+	}
+	if output.Hook == "" || output.Date != "2026-06-16T13:00:00" || len(output.Content) < 2 {
+		t.Fatalf("unexpected final output: %#v", output)
+	}
+	if output.Content[0].Prompt == "" {
+		t.Fatalf("expected picture prompt on generated content: %#v", output.Content[0])
+	}
+}
+
+func generatorEventsContain(events []GeneratorEvent, name string) bool {
+	for _, event := range events {
+		if event.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func TestServiceGetByGroupReturnsEditorDetailShape(t *testing.T) {
 	publishDate := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
 	store := &recordingStore{
@@ -881,6 +923,69 @@ func TestServiceShouldShortlinkMatchesProviderConfiguration(t *testing.T) {
 	}
 }
 
+func TestServiceGeneratePostsDraftCreatesDraftsForActiveIntegrations(t *testing.T) {
+	store := &recordingStore{
+		integrations: map[string]Integration{
+			"integration_1": {
+				ID:                 "integration_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			},
+		},
+		activeIntegrations: []Integration{
+			{
+				ID:                 "integration_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			},
+		},
+		upsertResults: []PostRow{
+			{ID: "post_1"},
+			{ID: "post_2"},
+		},
+	}
+	service := NewService(store)
+	service.now = func() time.Time { return time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC) }
+	service.groupGenerator = func() string { return "generated_group_1" }
+
+	err := service.GeneratePostsDraft(context.Background(), "org_1", GeneratedDraftRequest{
+		Week:   25,
+		Year:   2026,
+		PostID: "source_post_1",
+		Posts: []GeneratedPostGroup{
+			{
+				List: []GeneratedPostContent{
+					{Post: "Generated hook"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("generate posts draft: %v", err)
+	}
+
+	if store.activeIntegrationsOrgID != "org_1" {
+		t.Fatalf("expected active integration lookup for org_1, got %q", store.activeIntegrationsOrgID)
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("expected generated thread plus source link, got %#v", store.upserts)
+	}
+	first := store.upserts[0]
+	if first.State != StateDraft || first.Group != "generated_group_1" || first.Content != "Generated hook" || first.ParentPostID != "" {
+		t.Fatalf("unexpected generated first post: %#v", first)
+	}
+	if !first.PublishDate.Equal(time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("unexpected generated publish date: %s", first.PublishDate)
+	}
+	if first.Settings != `{"__type":"mock","subreddit":[],"tags":[],"title":""}` {
+		t.Fatalf("unexpected generated settings: %q", first.Settings)
+	}
+	second := store.upserts[1]
+	if second.ParentPostID != "post_1" || second.Content != "Check out the full story here:\nsource_post_1" {
+		t.Fatalf("unexpected generated source post: %#v", second)
+	}
+}
+
 func TestServiceSeparatePostsSplitsContentUnderLimit(t *testing.T) {
 	service := NewService(&recordingStore{})
 
@@ -897,54 +1002,56 @@ func TestServiceSeparatePostsSplitsContentUnderLimit(t *testing.T) {
 }
 
 type recordingStore struct {
-	integrations        map[string]Integration
-	upserts             []UpsertPost
-	upsertResults       []PostRow
-	calendarOrgID       string
-	calendarResult      []PostRow
-	listOrgID           string
-	listResult          ListResult
-	oldPostsOrgID       string
-	oldPostsDate        string
-	oldPostsResult      []PostRow
-	detailGroupOrgID    string
-	detailGroup         string
-	detailByGroup       map[string][]PostRow
-	detailIDOrgID       string
-	detailID            string
-	detailByID          map[string][]PostRow
-	publicPostID        string
-	publicByID          map[string][]PostRow
-	errorPostIDs        []string
-	errorsResult        []PostError
-	deleteOrgID         string
-	deleteGroup         string
-	deletedPostByGroup  map[string]*DeletedPost
-	changeDateOrgID     string
-	changeDatePostID    string
-	changeDateValue     time.Time
-	changeDateAction    string
-	changeDateResult    PostRow
-	updateReleaseOrgID  string
-	updateReleasePostID string
-	updateReleaseID     string
-	updateReleaseResult PostRow
-	changeStatusOrgID   string
-	changeStatusPostID  string
-	changeStatusState   string
-	changeStatusResult  PostRow
-	tags                []Tag
-	tagsOrgID           string
-	createTagOrgID      string
-	createTagRequest    TagRequest
-	createTagResult     Tag
-	editTagOrgID        string
-	editTagID           string
-	editTagRequest      TagRequest
-	editTagResult       Tag
-	deleteTagOrgID      string
-	deleteTagID         string
-	deleteTagResult     Tag
+	integrations            map[string]Integration
+	activeIntegrations      []Integration
+	activeIntegrationsOrgID string
+	upserts                 []UpsertPost
+	upsertResults           []PostRow
+	calendarOrgID           string
+	calendarResult          []PostRow
+	listOrgID               string
+	listResult              ListResult
+	oldPostsOrgID           string
+	oldPostsDate            string
+	oldPostsResult          []PostRow
+	detailGroupOrgID        string
+	detailGroup             string
+	detailByGroup           map[string][]PostRow
+	detailIDOrgID           string
+	detailID                string
+	detailByID              map[string][]PostRow
+	publicPostID            string
+	publicByID              map[string][]PostRow
+	errorPostIDs            []string
+	errorsResult            []PostError
+	deleteOrgID             string
+	deleteGroup             string
+	deletedPostByGroup      map[string]*DeletedPost
+	changeDateOrgID         string
+	changeDatePostID        string
+	changeDateValue         time.Time
+	changeDateAction        string
+	changeDateResult        PostRow
+	updateReleaseOrgID      string
+	updateReleasePostID     string
+	updateReleaseID         string
+	updateReleaseResult     PostRow
+	changeStatusOrgID       string
+	changeStatusPostID      string
+	changeStatusState       string
+	changeStatusResult      PostRow
+	tags                    []Tag
+	tagsOrgID               string
+	createTagOrgID          string
+	createTagRequest        TagRequest
+	createTagResult         Tag
+	editTagOrgID            string
+	editTagID               string
+	editTagRequest          TagRequest
+	editTagResult           Tag
+	deleteTagOrgID          string
+	deleteTagID             string
+	deleteTagResult         Tag
 }
 
 type recordingWorkflowStarter struct {
@@ -970,6 +1077,19 @@ func (s *recordingStore) IntegrationByID(_ context.Context, orgID string, integr
 	}
 	integration.OrganizationID = orgID
 	return &integration, nil
+}
+
+func (s *recordingStore) ActiveIntegrations(_ context.Context, orgID string) ([]Integration, error) {
+	s.activeIntegrationsOrgID = orgID
+	if s.activeIntegrations != nil {
+		return s.activeIntegrations, nil
+	}
+	rows := make([]Integration, 0, len(s.integrations))
+	for _, integration := range s.integrations {
+		integration.OrganizationID = orgID
+		rows = append(rows, integration)
+	}
+	return rows, nil
 }
 
 func (s *recordingStore) UpsertPost(_ context.Context, req UpsertPost) (PostRow, error) {

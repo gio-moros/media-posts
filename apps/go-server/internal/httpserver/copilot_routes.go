@@ -37,7 +37,7 @@ func (c copilotRoutes) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, c.service.Threads(authContext.Organization))
+	writeJSON(w, http.StatusOK, c.service.Threads(r.Context(), authContext.Organization))
 }
 
 func (c copilotRoutes) messages(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +45,7 @@ func (c copilotRoutes) messages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, c.service.Messages(authContext.Organization, r.PathValue("thread")))
+	writeJSON(w, http.StatusOK, c.service.Messages(r.Context(), authContext.Organization, r.PathValue("thread")))
 }
 
 func (c copilotRoutes) runtimeNotImplemented(w http.ResponseWriter, r *http.Request) {

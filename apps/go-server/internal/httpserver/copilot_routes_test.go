@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,54 @@ func TestCopilotCreditsAndThreadFallbacksUseAuthContext(t *testing.T) {
 	}
 }
 
+func TestCopilotThreadRoutesReturnStoreBackedMastraMemory(t *testing.T) {
+	const secret = "postiz-secret"
+	store := &copilotRouteStore{
+		threads: []copilot.ThreadSummary{{ID: "thread_1", Title: "Launch plan"}},
+		messages: []copilot.Message{{
+			ID:      "message_1",
+			Role:    "assistant",
+			Type:    "text",
+			Content: copilot.MessageContent{Content: "Draft a useful launch post."},
+		}},
+	}
+	handler := copilotRoutesTestHandler(config.Config{JWTSecret: secret}, copilotRouteResolver(secret), copilot.NewServiceWithStore(store))
+	token := mustRouteJWT(t, secret, "user_1")
+
+	list := httptest.NewRequest(http.MethodGet, "/copilot/list", nil)
+	list.Header.Set("auth", token)
+	listResponse := httptest.NewRecorder()
+	handler.ServeHTTP(listResponse, list)
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("list: expected status %d, got %d with body %q", http.StatusOK, listResponse.Code, listResponse.Body.String())
+	}
+	var listBody copilot.ThreadsResponse
+	if err := json.NewDecoder(listResponse.Body).Decode(&listBody); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listBody.Threads) != 1 || listBody.Threads[0].ID != "thread_1" {
+		t.Fatalf("unexpected list body: %#v", listBody)
+	}
+
+	messages := httptest.NewRequest(http.MethodGet, "/copilot/thread_1/list", nil)
+	messages.Header.Set("auth", token)
+	messagesResponse := httptest.NewRecorder()
+	handler.ServeHTTP(messagesResponse, messages)
+	if messagesResponse.Code != http.StatusOK {
+		t.Fatalf("messages: expected status %d, got %d with body %q", http.StatusOK, messagesResponse.Code, messagesResponse.Body.String())
+	}
+	var messagesBody copilot.MessagesResponse
+	if err := json.NewDecoder(messagesResponse.Body).Decode(&messagesBody); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if len(messagesBody.Messages) != 1 || messagesBody.Messages[0].Content.Content != "Draft a useful launch post." {
+		t.Fatalf("unexpected messages body: %#v", messagesBody)
+	}
+	if store.threadOrgID != "org_1" || store.messageOrgID != "org_1" || store.messageThreadID != "thread_1" {
+		t.Fatalf("unexpected store calls: %#v", store)
+	}
+}
+
 func TestCopilotRuntimeRoutesReturnExplicitNotImplemented(t *testing.T) {
 	const secret = "postiz-secret"
 	handler := copilotRoutesTestHandler(config.Config{JWTSecret: secret}, copilotRouteResolver(secret), copilot.NewService())
@@ -75,6 +124,25 @@ func TestCopilotRuntimeRoutesReturnExplicitNotImplemented(t *testing.T) {
 	if response.Code != http.StatusNotImplemented {
 		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotImplemented, response.Code, response.Body.String())
 	}
+}
+
+type copilotRouteStore struct {
+	threads         []copilot.ThreadSummary
+	messages        []copilot.Message
+	threadOrgID     string
+	messageOrgID    string
+	messageThreadID string
+}
+
+func (s *copilotRouteStore) Threads(_ context.Context, orgID string) ([]copilot.ThreadSummary, error) {
+	s.threadOrgID = orgID
+	return s.threads, nil
+}
+
+func (s *copilotRouteStore) Messages(_ context.Context, orgID string, threadID string) ([]copilot.Message, error) {
+	s.messageOrgID = orgID
+	s.messageThreadID = threadID
+	return s.messages, nil
 }
 
 func copilotRoutesTestHandler(cfg config.Config, resolver *account.ContextResolver, service *copilot.Service) http.Handler {

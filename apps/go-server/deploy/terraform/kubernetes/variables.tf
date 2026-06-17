@@ -127,6 +127,13 @@ variable "cloudflare_bucket_name" {
   sensitive   = true
 }
 
+variable "neynar_secret_key" {
+  description = "Optional Neynar API key for Farcaster auth, used only when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "api_port" {
   description = "Container port used by cmd/api."
   type        = number
@@ -155,6 +162,12 @@ variable "worker_replicas" {
   description = "Initial worker replica count."
   type        = number
   default     = 1
+}
+
+variable "worker_task_queues" {
+  description = "Provider activity task queues registered by cmd/worker. Values follow Postiz provider prefixes, e.g. mock, x, linkedin."
+  type        = list(string)
+  default     = ["mock"]
 }
 
 variable "api_resources" {
@@ -237,6 +250,166 @@ variable "cloudflare_bucket_url" {
 
 variable "stripe_publishable_key" {
   description = "Optional STRIPE_PUBLISHABLE_KEY."
+  type        = string
+  default     = ""
+}
+
+variable "stripe_secret_key" {
+  description = "Optional STRIPE_SECRET_KEY used to create checkout and billing portal sessions when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "stripe_signing_key" {
+  description = "Optional STRIPE_SIGNING_KEY used to verify Stripe webhook signatures when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "email_provider" {
+  description = "Optional EMAIL_PROVIDER. Supported values are resend and nodemailer."
+  type        = string
+  default     = ""
+}
+
+variable "email_from_name" {
+  description = "Optional EMAIL_FROM_NAME used by email delivery providers."
+  type        = string
+  default     = ""
+}
+
+variable "email_from_address" {
+  description = "Optional EMAIL_FROM_ADDRESS used by email delivery providers."
+  type        = string
+  default     = ""
+}
+
+variable "email_host" {
+  description = "Optional EMAIL_HOST for nodemailer-compatible SMTP delivery."
+  type        = string
+  default     = ""
+}
+
+variable "email_port" {
+  description = "Optional EMAIL_PORT for nodemailer-compatible SMTP delivery."
+  type        = string
+  default     = ""
+}
+
+variable "email_secure" {
+  description = "Set EMAIL_SECURE=true for implicit TLS SMTP delivery."
+  type        = bool
+  default     = false
+}
+
+variable "email_user" {
+  description = "Optional EMAIL_USER for SMTP delivery when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "email_pass" {
+  description = "Optional EMAIL_PASS for SMTP delivery when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "resend_api_key" {
+  description = "Optional RESEND_API_KEY for Resend email delivery when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "openai_api_key" {
+  description = "Optional OPENAI_API_KEY for live image generation when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "openai_image_model" {
+  description = "OPENAI_IMAGE_MODEL used for live image generation."
+  type        = string
+  default     = "gpt-image-1"
+}
+
+variable "telegram_token" {
+  description = "Optional TELEGRAM_TOKEN used for live Telegram connect update lookups when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "telegram_api_base_url" {
+  description = "TELEGRAM_API_BASE_URL used for live Telegram Bot API calls."
+  type        = string
+  default     = "https://api.telegram.org"
+}
+
+variable "moltbook_api_base_url" {
+  description = "MOLTBOOK_API_BASE_URL used for live Moltbook provider calls."
+  type        = string
+  default     = "https://www.moltbook.com/api/v1"
+}
+
+variable "github_client_id" {
+  description = "Optional GITHUB_CLIENT_ID for auth OAuth link generation."
+  type        = string
+  default     = ""
+}
+
+variable "github_client_secret" {
+  description = "Optional GITHUB_CLIENT_SECRET for future GitHub auth token exchange when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "youtube_client_id" {
+  description = "Optional YOUTUBE_CLIENT_ID for Google auth OAuth link generation."
+  type        = string
+  default     = ""
+}
+
+variable "youtube_client_secret" {
+  description = "Optional YOUTUBE_CLIENT_SECRET for future Google auth token exchange when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "postiz_oauth_auth_url" {
+  description = "Optional POSTIZ_OAUTH_AUTH_URL for generic auth OAuth link generation."
+  type        = string
+  default     = ""
+}
+
+variable "postiz_oauth_client_id" {
+  description = "Optional POSTIZ_OAUTH_CLIENT_ID for generic auth OAuth link generation."
+  type        = string
+  default     = ""
+}
+
+variable "postiz_oauth_client_secret" {
+  description = "Optional POSTIZ_OAUTH_CLIENT_SECRET for generic auth OAuth token exchange when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "postiz_oauth_token_url" {
+  description = "Optional POSTIZ_OAUTH_TOKEN_URL for generic auth OAuth token exchange."
+  type        = string
+  default     = ""
+}
+
+variable "postiz_oauth_userinfo_url" {
+  description = "Optional POSTIZ_OAUTH_USERINFO_URL for generic auth OAuth userinfo lookup."
   type        = string
   default     = ""
 }

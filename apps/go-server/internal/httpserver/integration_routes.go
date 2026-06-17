@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
@@ -107,28 +109,46 @@ func (i integrationRoutes) socialConnect(w http.ResponseWriter, r *http.Request)
 		writeTextError(w, http.StatusBadRequest, integration.ErrProviderNotSupported)
 		return
 	}
-	if authTokenFromRequest(r) == "" {
-		writeTextError(w, http.StatusNotImplemented, errors.New("no-auth social callback flow is not implemented in the Go migration yet"))
-		return
-	}
-
-	authContext, ok := resolveAuthContext(w, r, i.cfg, i.resolver)
-	if !ok {
-		return
-	}
-
 	var req integration.MockConnectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	created, err := i.service.ConnectMock(r.Context(), authContext.Organization.ID, req)
+	orgID := ""
+	if authTokenFromRequest(r) == "" {
+		claims, err := authcompat.VerifyJWT(req.State, i.cfg.JWTSecret)
+		if err != nil {
+			writeTextError(w, http.StatusBadRequest, errors.New("Invalid state"))
+			return
+		}
+		if routeStringClaim(claims, "provider") != integration.ProviderMock {
+			writeTextError(w, http.StatusBadRequest, errors.New("Invalid state"))
+			return
+		}
+		orgID = routeStringClaim(claims, "organizationId")
+		if orgID == "" || req.Code == "" {
+			writeTextError(w, http.StatusBadRequest, errors.New("Invalid state"))
+			return
+		}
+	} else {
+		authContext, ok := resolveAuthContext(w, r, i.cfg, i.resolver)
+		if !ok {
+			return
+		}
+		orgID = authContext.Organization.ID
+	}
+
+	created, err := i.service.ConnectMock(r.Context(), orgID, req)
 	if err != nil {
 		writeIntegrationError(w, err)
 		return
 	}
 
+	i.writeConnectResponse(w, created)
+}
+
+func (i integrationRoutes) writeConnectResponse(w http.ResponseWriter, created integration.Integration) {
 	writeJSON(w, http.StatusOK, connectIntegrationResponse{
 		ID:                 created.ID,
 		InternalID:         created.InternalID,
@@ -162,14 +182,21 @@ func (i integrationRoutes) providerPageConnect(w http.ResponseWriter, r *http.Re
 }
 
 func (i integrationRoutes) authenticatedProviderPageConnect(w http.ResponseWriter, r *http.Request) {
-	if _, ok := resolveAuthContext(w, r, i.cfg, i.resolver); !ok {
+	authContext, ok := resolveAuthContext(w, r, i.cfg, i.resolver)
+	if !ok {
 		return
 	}
-	if err := decodeOptionalJSON(r); err != nil {
+	var data map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("provider page connection is not implemented in the Go migration yet"))
+	result, err := i.service.SaveProviderPage(r.Context(), authContext.Organization.ID, r.PathValue("id"), data)
+	if err != nil {
+		writeProviderPageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (i integrationRoutes) extensionRefresh(w http.ResponseWriter, r *http.Request) {
@@ -183,11 +210,33 @@ func (i integrationRoutes) extensionRefresh(w http.ResponseWriter, r *http.Reque
 		writeTextError(w, http.StatusUnauthorized, errors.New("Invalid token"))
 		return
 	}
-	if claims["integrationId"] == nil || claims["organizationId"] == nil || claims["internalId"] == nil || claims["provider"] == nil {
+	payload := integration.ExtensionRefreshRequest{
+		IntegrationID:  routeStringClaim(claims, "integrationId"),
+		OrganizationID: routeStringClaim(claims, "organizationId"),
+		InternalID:     routeStringClaim(claims, "internalId"),
+		Provider:       routeStringClaim(claims, "provider"),
+		Cookies:        req.Cookies,
+	}
+	if payload.IntegrationID == "" || payload.OrganizationID == "" || payload.InternalID == "" || payload.Provider == "" {
 		writeTextError(w, http.StatusBadRequest, errors.New("Invalid token payload"))
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("extension refresh flow is not implemented in the Go migration yet"))
+
+	result, err := i.service.ExtensionRefresh(r.Context(), payload)
+	if err != nil {
+		switch {
+		case errors.Is(err, integration.ErrIntegrationNotFound):
+			writeTextError(w, http.StatusNotFound, errors.New("Integration not found"))
+		case errors.Is(err, integration.ErrNotChromeExtension):
+			writeTextError(w, http.StatusBadRequest, err)
+		case errors.Is(err, integration.ErrExtensionRefreshGap):
+			writeTextError(w, http.StatusNotImplemented, err)
+		default:
+			writeIntegrationError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (i integrationRoutes) customers(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +283,39 @@ func (i integrationRoutes) internalPlugs(w http.ResponseWriter, _ *http.Request)
 }
 
 func (i integrationRoutes) socialAuthURL(w http.ResponseWriter, r *http.Request) {
-	i.authenticatedAdapterGap(w, r, "social integration auth URL generation is not implemented in the Go migration yet")
+	authContext, ok := resolveAuthContext(w, r, i.cfg, i.resolver)
+	if !ok {
+		return
+	}
+	state, err := i.signedSocialState(authContext.Organization.ID, r.PathValue("integration"), r.URL.Query().Get("onboarding") == "true")
+	if err != nil {
+		writeTextError(w, http.StatusInternalServerError, err)
+		return
+	}
+	result, err := i.service.SocialAuthURL(r.PathValue("integration"), integration.SocialAuthURLRequest{
+		Refresh:     r.URL.Query().Get("refresh"),
+		ExternalURL: r.URL.Query().Get("externalUrl"),
+		RedirectURL: r.URL.Query().Get("redirectUrl"),
+		Onboarding:  r.URL.Query().Get("onboarding") == "true",
+		State:       state,
+	}, i.cfg.FrontendURL)
+	if err != nil {
+		if errors.Is(err, integration.ErrProviderNotSupported) {
+			writeTextError(w, http.StatusBadRequest, errors.New("Integration not allowed"))
+			return
+		}
+		writeIntegrationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (i integrationRoutes) signedSocialState(orgID string, provider string, onboarding bool) (string, error) {
+	return authcompat.SignJWT(map[string]any{
+		"organizationId": orgID,
+		"provider":       provider,
+		"onboarding":     onboarding,
+	}, i.cfg.JWTSecret)
 }
 
 func (i integrationRoutes) singleIntegration(w http.ResponseWriter, r *http.Request) {
@@ -295,7 +376,31 @@ func (i integrationRoutes) mentions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i integrationRoutes) functionIntegration(w http.ResponseWriter, r *http.Request) {
-	i.authenticatedAdapterGap(w, r, "integration provider function execution is not implemented in the Go migration yet")
+	authContext, ok := resolveAuthContext(w, r, i.cfg, i.resolver)
+	if !ok {
+		return
+	}
+
+	var req integration.IntegrationFunctionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := i.service.FunctionIntegration(r.Context(), authContext.Organization.ID, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, integration.ErrIntegrationNotFound):
+			writeTextError(w, http.StatusBadRequest, errors.New("Invalid integration"))
+		case errors.Is(err, integration.ErrProviderNotFound):
+			writeTextError(w, http.StatusBadRequest, errors.New("Invalid provider"))
+		case errors.Is(err, integration.ErrToolNotFound):
+			writeTextError(w, http.StatusNotFound, errors.New("Function not found"))
+		default:
+			writeIntegrationError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (i integrationRoutes) deleteIntegration(w http.ResponseWriter, r *http.Request) {
@@ -368,8 +473,34 @@ func (i integrationRoutes) activatePlug(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (i integrationRoutes) telegramUpdates(w http.ResponseWriter, _ *http.Request) {
-	writeTextError(w, http.StatusNotImplemented, errors.New("Telegram bot update lookup is not implemented in the Go migration yet"))
+func (i integrationRoutes) telegramUpdates(w http.ResponseWriter, r *http.Request) {
+	word := strings.TrimSpace(r.URL.Query().Get("word"))
+	if word == "" {
+		writeTextError(w, http.StatusBadRequest, errors.New("word is required"))
+		return
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("id")); rawOffset != "" {
+		parsed, err := strconv.Atoi(rawOffset)
+		if err != nil {
+			writeTextError(w, http.StatusBadRequest, errors.New("id must be a number"))
+			return
+		}
+		offset = parsed
+	}
+	result, err := i.service.TelegramUpdates(r.Context(), integration.TelegramUpdatesRequest{
+		Word:   word,
+		Offset: offset,
+	})
+	if err != nil {
+		if errors.Is(err, integration.ErrTelegramProviderUnavailable) {
+			writeTextError(w, http.StatusNotImplemented, err)
+			return
+		}
+		writeTextError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (i integrationRoutes) moltbookRegister(w http.ResponseWriter, r *http.Request) {
@@ -378,11 +509,11 @@ func (i integrationRoutes) moltbookRegister(w http.ResponseWriter, r *http.Reque
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"error": "Moltbook agent registration is not implemented in the Go migration yet"})
+	writeJSON(w, http.StatusOK, i.service.RegisterMoltbookAgent(r.Context(), req.Name, req.Description))
 }
 
-func (i integrationRoutes) moltbookStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"claimed": false})
+func (i integrationRoutes) moltbookStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, i.service.MoltbookStatus(r.Context(), r.URL.Query().Get("apiKey")))
 }
 
 func (i integrationRoutes) authenticatedAdapterGap(w http.ResponseWriter, r *http.Request, message string) {
@@ -522,10 +653,26 @@ func decodeOptionalJSON(r *http.Request) error {
 	return json.NewDecoder(r.Body).Decode(&body)
 }
 
+func routeStringClaim(claims map[string]any, key string) string {
+	value, _ := claims[key].(string)
+	return value
+}
+
 func writeIntegrationError(w http.ResponseWriter, err error) {
 	if errors.Is(err, integration.ErrProviderNotSupported) {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeTextError(w, http.StatusInternalServerError, err)
+}
+
+func writeProviderPageError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, integration.ErrIntegrationNotFound):
+		writeTextError(w, http.StatusNotFound, err)
+	case errors.Is(err, integration.ErrProviderPageInvalidRequest), errors.Is(err, integration.ErrProviderPageNotSupported):
+		writeTextError(w, http.StatusBadRequest, err)
+	default:
+		writeTextError(w, http.StatusInternalServerError, err)
+	}
 }

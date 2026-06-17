@@ -43,6 +43,35 @@ func (s *PostgresStore) IntegrationByID(ctx context.Context, orgID string, integ
 	return &integration, nil
 }
 
+func (s *PostgresStore) ActiveIntegrations(ctx context.Context, orgID string) ([]Integration, error) {
+	const query = `SELECT id, "organizationId", "providerIdentifier", name, COALESCE(picture, '') FROM "Integration" WHERE "organizationId" = $1 AND "deletedAt" IS NULL AND disabled = false AND "providerIdentifier" <> 'reddit' ORDER BY "createdAt" DESC`
+
+	rows, err := s.db.QueryContext(ctx, query, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var integrations []Integration
+	for rows.Next() {
+		var integration Integration
+		if err := rows.Scan(
+			&integration.ID,
+			&integration.OrganizationID,
+			&integration.ProviderIdentifier,
+			&integration.Name,
+			&integration.Picture,
+		); err != nil {
+			return nil, err
+		}
+		integrations = append(integrations, integration)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return integrations, nil
+}
+
 func (s *PostgresStore) UpsertPost(ctx context.Context, req UpsertPost) (PostRow, error) {
 	const query = `INSERT INTO "Post" (id, state, "publishDate", "organizationId", "integrationId", content, delay, "group", "parentPostId", settings, image, "creationMethod", "intervalInDays", "approvedSubmitForOrder", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11, $12, $13, 'NO', NOW(), NOW()) ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, "publishDate" = EXCLUDED."publishDate", "integrationId" = EXCLUDED."integrationId", content = EXCLUDED.content, delay = EXCLUDED.delay, "group" = EXCLUDED."group", "parentPostId" = EXCLUDED."parentPostId", settings = EXCLUDED.settings, image = EXCLUDED.image, "creationMethod" = EXCLUDED."creationMethod", "intervalInDays" = EXCLUDED."intervalInDays", "lastMessageId" = NULL, "submittedForOrderId" = NULL, "updatedAt" = NOW() RETURNING id`
 

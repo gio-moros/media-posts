@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/stripehook"
@@ -18,14 +17,9 @@ func RegisterStripeRoutes(mux *http.ServeMux, service *stripehook.Service) {
 }
 
 func (s stripeRoutes) webhook(w http.ResponseWriter, r *http.Request) {
-	result, err := s.service.Handle(r.Context(), r.Body)
+	result, err := s.service.Handle(r.Context(), r.Body, r.Header.Get("Stripe-Signature"))
 	if err != nil {
-		switch {
-		case errors.Is(err, stripehook.ErrMutationNotImplemented):
-			writeTextError(w, http.StatusNotImplemented, err)
-		default:
-			writeTextError(w, http.StatusBadRequest, err)
-		}
+		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/publicagent"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/subscriptions"
 )
 
@@ -38,7 +39,8 @@ func TestPublicTrackReturnsTrackIDAndCookies(t *testing.T) {
 }
 
 func TestPublicAgentChecksConfiguredAPIKey(t *testing.T) {
-	handler := publicRoutesTestHandler(config.Config{AgentAPIKey: "agent-secret"})
+	store := &publicAgentRouteStore{}
+	handler := publicRoutesTestHandlerWithAgent(config.Config{AgentAPIKey: "agent-secret"}, publicagent.NewService(store))
 
 	wrong := httptest.NewRequest(http.MethodPost, "/public/agent", strings.NewReader(`{"text":"hello","apiKey":"wrong"}`))
 	wrongResponse := httptest.NewRecorder()
@@ -50,8 +52,18 @@ func TestPublicAgentChecksConfiguredAPIKey(t *testing.T) {
 	valid := httptest.NewRequest(http.MethodPost, "/public/agent", strings.NewReader(`{"text":"hello","apiKey":"agent-secret"}`))
 	validResponse := httptest.NewRecorder()
 	handler.ServeHTTP(validResponse, valid)
-	if validResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("valid key: expected status %d, got %d with body %q", http.StatusNotImplemented, validResponse.Code, validResponse.Body.String())
+	if validResponse.Code != http.StatusOK {
+		t.Fatalf("valid key: expected status %d, got %d with body %q", http.StatusOK, validResponse.Code, validResponse.Body.String())
+	}
+	if store.created.Content != "hello" || store.created.Hook != "hello" {
+		t.Fatalf("expected public agent popular post insert, got %#v", store.created)
+	}
+	var body publicagent.Response
+	if err := json.NewDecoder(validResponse.Body).Decode(&body); err != nil {
+		t.Fatalf("decode valid public agent: %v", err)
+	}
+	if body.Category != "category" || body.Topic != "topic" || body.Hook != "hello" || len(body.Messages) != 1 || body.Messages[0].Content != "hello" {
+		t.Fatalf("unexpected public agent body: %#v", body)
 	}
 }
 
@@ -79,8 +91,15 @@ func TestPublicModifySubscriptionValidatesSignedParams(t *testing.T) {
 	valid := httptest.NewRequest(http.MethodPost, "/public/modify-subscription", strings.NewReader(`{"params":"`+params+`"}`))
 	validResponse := httptest.NewRecorder()
 	handler.ServeHTTP(validResponse, valid)
-	if validResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("valid: expected status %d, got %d with body %q", http.StatusNotImplemented, validResponse.Code, validResponse.Body.String())
+	if validResponse.Code != http.StatusOK {
+		t.Fatalf("valid: expected status %d, got %d with body %q", http.StatusOK, validResponse.Code, validResponse.Body.String())
+	}
+	var validBody map[string]bool
+	if err := json.NewDecoder(validResponse.Body).Decode(&validBody); err != nil {
+		t.Fatalf("decode valid no-service: %v", err)
+	}
+	if validBody["success"] {
+		t.Fatalf("expected success=false without subscription service, got %#v", validBody)
 	}
 }
 
@@ -202,8 +221,28 @@ func TestPublicStreamLimitsRedirects(t *testing.T) {
 
 func publicRoutesTestHandler(cfg config.Config, subscriptionService ...*subscriptions.Service) http.Handler {
 	mux := http.NewServeMux()
-	RegisterPublicRoutes(mux, cfg, subscriptionService...)
+	var service *subscriptions.Service
+	if len(subscriptionService) > 0 {
+		service = subscriptionService[0]
+	}
+	RegisterPublicRoutes(mux, cfg, service, nil)
 	return withCommonHeaders(WithPostizCORS(cfg, mux))
+}
+
+func publicRoutesTestHandlerWithAgent(cfg config.Config, agentService *publicagent.Service) http.Handler {
+	mux := http.NewServeMux()
+	RegisterPublicRoutes(mux, cfg, nil, agentService)
+	return withCommonHeaders(WithPostizCORS(cfg, mux))
+}
+
+type publicAgentRouteStore struct {
+	created publicagent.PopularPost
+}
+
+func (s *publicAgentRouteStore) CreatePopularPost(_ context.Context, post publicagent.PopularPost) (publicagent.PopularPost, error) {
+	s.created = post
+	post.ID = "popular_1"
+	return post, nil
 }
 
 func restorePublicStreamClient(t *testing.T, client *http.Client) {

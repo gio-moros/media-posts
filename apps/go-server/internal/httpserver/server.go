@@ -25,6 +25,7 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/notifications"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/oauthapps"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/publicagent"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/sets"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/settings"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/signatures"
@@ -54,6 +55,7 @@ type Server struct {
 	copilotSvc      *copilot.Service
 	mediaSvc        *media.Service
 	notificationSvc *notifications.Service
+	publicAgentSvc  *publicagent.Service
 	setSvc          *sets.Service
 	settingsSvc     *settings.Service
 	signatureSvc    *signatures.Service
@@ -88,7 +90,7 @@ func NewWithAccountServices(cfg config.Config, logger *slog.Logger, service *acc
 	}
 }
 
-func NewWithPostizServices(cfg config.Config, logger *slog.Logger, accountService *account.Service, resolver *account.ContextResolver, adminService *admin.Service, analyticsService *analytics.Service, announcementService *announcements.Service, approvedAppsService *approvedapps.Service, autopostService *autopost.Service, billingService *billing.Service, oauthAppService *oauthapps.Service, integrationService *integration.Service, postService *posts.Service, commentService *comments.Service, copilotService *copilot.Service, mediaService *media.Service, notificationService *notifications.Service, setService *sets.Service, settingsService *settings.Service, signatureService *signatures.Service, subscriptionService *subscriptions.Service, teamService *teams.Service, thirdPartyService *thirdparty.Service, userSettingsService *users.Service, webhookService *webhooks.Service) *Server {
+func NewWithPostizServices(cfg config.Config, logger *slog.Logger, accountService *account.Service, resolver *account.ContextResolver, adminService *admin.Service, analyticsService *analytics.Service, announcementService *announcements.Service, approvedAppsService *approvedapps.Service, autopostService *autopost.Service, billingService *billing.Service, oauthAppService *oauthapps.Service, integrationService *integration.Service, postService *posts.Service, commentService *comments.Service, copilotService *copilot.Service, mediaService *media.Service, notificationService *notifications.Service, publicAgentService *publicagent.Service, setService *sets.Service, settingsService *settings.Service, signatureService *signatures.Service, subscriptionService *subscriptions.Service, teamService *teams.Service, thirdPartyService *thirdparty.Service, userSettingsService *users.Service, webhookService *webhooks.Service) *Server {
 	return &Server{
 		cfg:             cfg,
 		logger:          logger,
@@ -107,6 +109,7 @@ func NewWithPostizServices(cfg config.Config, logger *slog.Logger, accountServic
 		copilotSvc:      copilotService,
 		mediaSvc:        mediaService,
 		notificationSvc: notificationService,
+		publicAgentSvc:  publicAgentService,
 		setSvc:          setService,
 		settingsSvc:     settingsService,
 		signatureSvc:    signatureService,
@@ -156,13 +159,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /", s.root)
 	mux.HandleFunc("GET /monitor/queue/{name}", s.queueMonitor)
 	mux.HandleFunc("GET /health", s.health)
-	stripeService := stripehook.NewService()
+	stripeService := stripehook.NewServiceWithSigningKey(s.cfg.StripeSigningKey)
 	if s.subscriptionSvc != nil {
-		stripeService = stripehook.NewServiceWithSubscriptions(s.subscriptionSvc)
+		stripeService = stripehook.NewServiceWithSubscriptionsAndSigningKey(s.subscriptionSvc, s.cfg.StripeSigningKey)
 	}
 	RegisterStripeRoutes(mux, stripeService)
 	RegisterEnterpriseRoutes(mux, s.cfg)
-	RegisterPublicRoutes(mux, s.cfg, s.subscriptionSvc)
+	RegisterPublicRoutes(mux, s.cfg, s.subscriptionSvc, s.publicAgentSvc)
 	if s.accountService != nil {
 		RegisterAuthRoutes(mux, s.cfg, s.accountService)
 	}
