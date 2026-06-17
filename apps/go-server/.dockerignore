@@ -1,0 +1,8 @@
+.git
+.terraform
+deploy/terraform/**/.terraform
+deploy/terraform/**/.terraform.lock.hcl
+tmp
+coverage.out
+*.test
+*.log

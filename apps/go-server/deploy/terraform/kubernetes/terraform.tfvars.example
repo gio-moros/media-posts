@@ -1,0 +1,19 @@
+namespace = "postiz-go"
+app_name  = "postiz-go"
+image     = "ghcr.io/your-org/postiz-go:latest"
+
+frontend_url         = "https://app.example.com"
+main_url             = "https://app.example.com"
+backend_internal_url = "http://postiz-go-api.postiz-go.svc.cluster.local"
+temporal_address     = "temporal-frontend.temporal.svc.cluster.local:7233"
+temporal_namespace   = "default"
+
+runtime_secret_name = "postiz-go-runtime"
+
+ingress_enabled         = true
+ingress_host            = "api.example.com"
+ingress_class_name      = "nginx"
+ingress_tls_secret_name = "postiz-go-api-tls"
+ingress_annotations = {
+  "cert-manager.io/cluster-issuer" = "letsencrypt-prod"
+}
