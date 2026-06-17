@@ -22,6 +22,10 @@ type Config struct {
 	TemporalNS           string
 	JWTSecret            string
 	UploadDirectory      string
+	CloudflareAccountID  string
+	CloudflareAccessKey  string
+	CloudflareSecretKey  string
+	CloudflareBucketName string
 	CloudflareBucketURL  string
 	NotSecured           bool
 	DisableRegistration  bool
@@ -46,6 +50,10 @@ func LoadFromEnv() Config {
 		TemporalNS:           valueOrDefault("TEMPORAL_NAMESPACE", "default"),
 		JWTSecret:            os.Getenv("JWT_SECRET"),
 		UploadDirectory:      valueOrDefault("UPLOAD_DIRECTORY", "/uploads"),
+		CloudflareAccountID:  os.Getenv("CLOUDFLARE_ACCOUNT_ID"),
+		CloudflareAccessKey:  os.Getenv("CLOUDFLARE_ACCESS_KEY"),
+		CloudflareSecretKey:  os.Getenv("CLOUDFLARE_SECRET_ACCESS_KEY"),
+		CloudflareBucketName: os.Getenv("CLOUDFLARE_BUCKETNAME"),
 		CloudflareBucketURL:  os.Getenv("CLOUDFLARE_BUCKET_URL"),
 		NotSecured:           boolEnv("NOT_SECURED"),
 		DisableRegistration:  boolEnv("DISABLE_REGISTRATION"),

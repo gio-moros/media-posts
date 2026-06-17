@@ -70,6 +70,15 @@ func NewAPIServerWithWorkflowStarter(cfg config.Config, logger *slog.Logger, db 
 	commentService := comments.NewService(comments.NewPostgresStore(db))
 	copilotService := copilot.NewService()
 	mediaService := media.NewService(media.NewPostgresStore(db), cfg.UploadDirectory, cfg.FrontendURL, cfg.CloudflareBucketURL)
+	if r2Client, err := media.NewR2MultipartClient(media.R2Config{
+		AccountID:  cfg.CloudflareAccountID,
+		AccessKey:  cfg.CloudflareAccessKey,
+		SecretKey:  cfg.CloudflareSecretKey,
+		BucketName: cfg.CloudflareBucketName,
+		BucketURL:  cfg.CloudflareBucketURL,
+	}); err == nil {
+		mediaService.SetMultipartClient(r2Client)
+	}
 	notificationService := notifications.NewService(notifications.NewPostgresStore(db))
 	setService := sets.NewService(sets.NewPostgresStore(db))
 	settingsService := settings.NewService(settings.NewPostgresStore(db))

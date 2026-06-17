@@ -35,7 +35,14 @@ Optional keys are read when present:
 AGENT_API_KEY
 CHATBASE_TOKEN
 AGENT_MEDIA_SSO_KEY
+CLOUDFLARE_ACCOUNT_ID
+CLOUDFLARE_ACCESS_KEY
+CLOUDFLARE_SECRET_ACCESS_KEY
+CLOUDFLARE_BUCKETNAME
 ```
+
+Set `cloudflare_bucket_url` in `terraform.tfvars` alongside those optional
+secret keys to enable R2 multipart uploads.
 
 For development only, set `create_runtime_secret = true` and pass the sensitive
 values through environment variables such as `TF_VAR_database_url`. Terraform

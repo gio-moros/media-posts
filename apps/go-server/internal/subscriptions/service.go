@@ -7,9 +7,14 @@ import (
 
 type Store interface {
 	SubscriptionByOrganization(ctx context.Context, orgID string) (*Subscription, error)
+	SubscriptionByCustomerID(ctx context.Context, customerID string) (*Subscription, error)
+	OrganizationIDByCustomerID(ctx context.Context, customerID string) (string, error)
 	ActiveIntegrationCount(ctx context.Context, orgID string) (int, error)
 	DisableIntegrations(ctx context.Context, orgID string, count int) error
 	SetNonSuperAdminUsersDisabled(ctx context.Context, orgID string, disabled bool) error
+	UpsertStripeSubscription(ctx context.Context, req StripeSubscriptionMutation) error
+	UpdateOrganizationTrialState(ctx context.Context, orgID string, isTrailing bool) error
+	DeleteSubscriptionByCustomerID(ctx context.Context, customerID string) error
 }
 
 type Service struct {
@@ -28,6 +33,18 @@ type Subscription struct {
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 	DeletedAt        *time.Time `json:"deletedAt"`
+}
+
+type StripeSubscriptionMutation struct {
+	OrganizationID   string
+	Identifier       string
+	CustomerID       string
+	SubscriptionTier string
+	Period           string
+	TotalChannels    int
+	IsTrailing       bool
+	CancelAt         *time.Time
+	UpdatedAt        time.Time
 }
 
 type Response struct {
@@ -103,6 +120,94 @@ func (s *Service) ModifySubscriptionByOrg(ctx context.Context, orgID string, bil
 		}
 	}
 
+	return s.applySubscriptionSideEffects(ctx, orgID, from, to)
+}
+
+func (s *Service) ModifySubscriptionByCustomer(ctx context.Context, customerID string, billing string) (bool, error) {
+	if customerID == "" {
+		return false, nil
+	}
+	to, ok := pricing[billing]
+	if !ok {
+		return false, nil
+	}
+	orgID, err := s.store.OrganizationIDByCustomerID(ctx, customerID)
+	if err != nil {
+		return false, err
+	}
+	if orgID == "" {
+		return false, nil
+	}
+	current, err := s.store.SubscriptionByCustomerID(ctx, customerID)
+	if err != nil {
+		return false, err
+	}
+	if current != nil && current.IsLifetime {
+		return false, nil
+	}
+	from := pricing["FREE"]
+	if current != nil {
+		if currentTier, ok := pricing[current.SubscriptionTier]; ok {
+			from = currentTier
+		}
+	}
+
+	return s.applySubscriptionSideEffects(ctx, orgID, from, to)
+}
+
+func (s *Service) CreateOrUpdateStripeSubscription(ctx context.Context, req StripeSubscriptionMutation) (bool, error) {
+	if req.CustomerID == "" || req.Identifier == "" || req.SubscriptionTier == "" || req.Period == "" {
+		return false, nil
+	}
+	channels, ok := ChannelLimitForTier(req.SubscriptionTier)
+	if !ok || req.SubscriptionTier == "FREE" {
+		return false, nil
+	}
+	req.TotalChannels = channels
+
+	changed, err := s.ModifySubscriptionByCustomer(ctx, req.CustomerID, req.SubscriptionTier)
+	if err != nil || !changed {
+		return changed, err
+	}
+	orgID, err := s.store.OrganizationIDByCustomerID(ctx, req.CustomerID)
+	if err != nil {
+		return false, err
+	}
+	if orgID == "" {
+		return false, nil
+	}
+	req.OrganizationID = orgID
+	if req.UpdatedAt.IsZero() {
+		req.UpdatedAt = time.Now().UTC()
+	}
+	if err := s.store.UpsertStripeSubscription(ctx, req); err != nil {
+		return false, err
+	}
+	if err := s.store.UpdateOrganizationTrialState(ctx, orgID, req.IsTrailing); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) DeleteStripeSubscription(ctx context.Context, customerID string) (bool, error) {
+	if customerID == "" {
+		return false, nil
+	}
+	if _, err := s.ModifySubscriptionByCustomer(ctx, customerID, "FREE"); err != nil {
+		return false, err
+	}
+	if err := s.store.DeleteSubscriptionByCustomerID(ctx, customerID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func ChannelLimitForTier(tier string) (int, bool) {
+	limits, ok := pricing[tier]
+	return limits.Channels, ok
+}
+
+func (s *Service) applySubscriptionSideEffects(ctx context.Context, orgID string, from tierLimits, to tierLimits) (bool, error) {
 	activeChannels, err := s.store.ActiveIntegrationCount(ctx, orgID)
 	if err != nil {
 		return false, err

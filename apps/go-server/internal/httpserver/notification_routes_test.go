@@ -85,6 +85,7 @@ type notificationRouteStore struct {
 	lastRead       time.Time
 	total          int
 	rows           []notifications.Notification
+	paginated      notifications.PaginatedResponse
 	lastReadUserID string
 	countOrgID     string
 	countSince     time.Time
@@ -109,6 +110,15 @@ func (s *notificationRouteStore) ListRecent(_ context.Context, orgID string, lim
 	s.listOrgID = orgID
 	s.listLimit = limit
 	return s.rows, nil
+}
+
+func (s *notificationRouteStore) ListPaginated(_ context.Context, orgID string, page int, limit int) (notifications.PaginatedResponse, error) {
+	s.listOrgID = orgID
+	s.listLimit = limit
+	if s.paginated.Notifications == nil {
+		return notifications.PaginatedResponse{Notifications: []notifications.PublicNotification{}, Page: page, Limit: limit}, nil
+	}
+	return s.paginated, nil
 }
 
 func (s *notificationRouteStore) UpdateLastRead(_ context.Context, userID string, when time.Time) error {

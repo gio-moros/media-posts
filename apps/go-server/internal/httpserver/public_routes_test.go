@@ -245,6 +245,14 @@ func (s *publicSubscriptionStore) SubscriptionByOrganization(_ context.Context, 
 	return s.row, nil
 }
 
+func (s *publicSubscriptionStore) SubscriptionByCustomerID(_ context.Context, _ string) (*subscriptions.Subscription, error) {
+	return s.row, nil
+}
+
+func (s *publicSubscriptionStore) OrganizationIDByCustomerID(_ context.Context, _ string) (string, error) {
+	return "org_1", nil
+}
+
 func (s *publicSubscriptionStore) ActiveIntegrationCount(_ context.Context, _ string) (int, error) {
 	return s.activeCount, nil
 }
@@ -256,5 +264,17 @@ func (s *publicSubscriptionStore) DisableIntegrations(_ context.Context, _ strin
 
 func (s *publicSubscriptionStore) SetNonSuperAdminUsersDisabled(_ context.Context, _ string, disabled bool) error {
 	s.teamDisabled = &disabled
+	return nil
+}
+
+func (s *publicSubscriptionStore) UpsertStripeSubscription(_ context.Context, _ subscriptions.StripeSubscriptionMutation) error {
+	return nil
+}
+
+func (s *publicSubscriptionStore) UpdateOrganizationTrialState(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
+func (s *publicSubscriptionStore) DeleteSubscriptionByCustomerID(_ context.Context, _ string) error {
 	return nil
 }

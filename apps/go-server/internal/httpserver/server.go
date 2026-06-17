@@ -156,7 +156,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /", s.root)
 	mux.HandleFunc("GET /monitor/queue/{name}", s.queueMonitor)
 	mux.HandleFunc("GET /health", s.health)
-	RegisterStripeRoutes(mux, stripehook.NewService())
+	stripeService := stripehook.NewService()
+	if s.subscriptionSvc != nil {
+		stripeService = stripehook.NewServiceWithSubscriptions(s.subscriptionSvc)
+	}
+	RegisterStripeRoutes(mux, stripeService)
 	RegisterEnterpriseRoutes(mux, s.cfg)
 	RegisterPublicRoutes(mux, s.cfg, s.subscriptionSvc)
 	if s.accountService != nil {
@@ -229,8 +233,8 @@ func (s *Server) routes() http.Handler {
 	if s.webhookSvc != nil {
 		RegisterWebhookRoutes(mux, s.cfg, s.contextResolver, s.webhookSvc)
 	}
-	if s.contextResolver != nil && s.integrationSvc != nil && s.postSvc != nil && s.mediaSvc != nil && s.analyticsSvc != nil {
-		RegisterPublicAPIRoutes(mux, s.cfg, s.contextResolver, s.integrationSvc, s.postSvc, s.mediaSvc, s.analyticsSvc)
+	if s.contextResolver != nil && s.integrationSvc != nil && s.postSvc != nil && s.mediaSvc != nil && s.analyticsSvc != nil && s.notificationSvc != nil {
+		RegisterPublicAPIRoutes(mux, s.cfg, s.contextResolver, s.integrationSvc, s.postSvc, s.mediaSvc, s.analyticsSvc, s.notificationSvc)
 	}
 	return withCommonHeaders(WithPostizCORS(s.cfg, mux))
 }

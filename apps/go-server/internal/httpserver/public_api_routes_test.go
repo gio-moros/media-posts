@@ -15,6 +15,7 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/integration"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/media"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/notifications"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
@@ -248,9 +249,57 @@ func TestPublicAPIUploadFromURLRejectsPrivateURL(t *testing.T) {
 	}
 }
 
-func publicAPITestHandler(resolver *account.ContextResolver, integrationService *integration.Service, postService *posts.Service, mediaService *media.Service, analyticsService *analytics.Service) http.Handler {
+func TestPublicAPINotificationsUsePublicOrganization(t *testing.T) {
+	createdAt := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
+	store := &publicAPINotificationStore{
+		result: notifications.PaginatedResponse{
+			Notifications: []notifications.PublicNotification{{
+				ID:        "notification_1",
+				Content:   "Published",
+				CreatedAt: createdAt,
+			}},
+			Total:   1,
+			Page:    1,
+			Limit:   100,
+			HasMore: false,
+		},
+	}
+	handler := publicAPITestHandler(
+		publicAPIRouteResolver(),
+		integration.NewService(&integrationRouteStore{}),
+		posts.NewService(&postRouteStore{}),
+		media.NewService(&mediaRouteStore{}, t.TempDir(), "", ""),
+		analytics.NewService(&analyticsRouteStore{}),
+		notifications.NewService(store),
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/public/v1/notifications?page=1", nil)
+	request.Header.Set("Authorization", "api_key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	if store.orgID != "org_public" || store.page != 1 || store.limit != 100 || store.updateUserID != "" {
+		t.Fatalf("unexpected notification store state: %#v", store)
+	}
+	var body notifications.PaginatedResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.Total != 1 || len(body.Notifications) != 1 || body.Notifications[0].ID != "notification_1" {
+		t.Fatalf("unexpected notifications body: %#v", body)
+	}
+}
+
+func publicAPITestHandler(resolver *account.ContextResolver, integrationService *integration.Service, postService *posts.Service, mediaService *media.Service, analyticsService *analytics.Service, notificationService ...*notifications.Service) http.Handler {
 	mux := http.NewServeMux()
-	RegisterPublicAPIRoutes(mux, config.Config{}, resolver, integrationService, postService, mediaService, analyticsService)
+	notificationsSvc := notifications.NewService(&publicAPINotificationStore{})
+	if len(notificationService) > 0 {
+		notificationsSvc = notificationService[0]
+	}
+	RegisterPublicAPIRoutes(mux, config.Config{}, resolver, integrationService, postService, mediaService, analyticsService, notificationsSvc)
 	return withCommonHeaders(WithPostizCORS(config.Config{}, mux))
 }
 
@@ -296,4 +345,39 @@ func (s *publicAPIContextStore) OrganizationByOAuthToken(_ context.Context, toke
 		return nil, nil
 	}
 	return &org, nil
+}
+
+type publicAPINotificationStore struct {
+	result       notifications.PaginatedResponse
+	orgID        string
+	page         int
+	limit        int
+	updateUserID string
+}
+
+func (s *publicAPINotificationStore) LastRead(_ context.Context, _ string) (time.Time, error) {
+	return time.Time{}, nil
+}
+
+func (s *publicAPINotificationStore) CountSince(_ context.Context, _ string, _ time.Time) (int, error) {
+	return 0, nil
+}
+
+func (s *publicAPINotificationStore) ListRecent(_ context.Context, _ string, _ int) ([]notifications.Notification, error) {
+	return nil, nil
+}
+
+func (s *publicAPINotificationStore) ListPaginated(_ context.Context, orgID string, page int, limit int) (notifications.PaginatedResponse, error) {
+	s.orgID = orgID
+	s.page = page
+	s.limit = limit
+	if s.result.Notifications == nil {
+		return notifications.PaginatedResponse{Notifications: []notifications.PublicNotification{}, Page: page, Limit: limit}, nil
+	}
+	return s.result, nil
+}
+
+func (s *publicAPINotificationStore) UpdateLastRead(_ context.Context, userID string, _ time.Time) error {
+	s.updateUserID = userID
+	return nil
 }

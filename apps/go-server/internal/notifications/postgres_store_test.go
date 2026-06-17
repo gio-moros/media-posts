@@ -84,6 +84,38 @@ func TestPostgresStoreListRecentReturnsLatestRows(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreListPaginatedReturnsPublicAPIShape(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	createdAt := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
+	link := "https://app.example.com/posts/post_1"
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, content, link, "createdAt" FROM "Notifications" WHERE "organizationId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT $2 OFFSET $3`)).
+		WithArgs("org_1", 100, 200).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "content", "link", "createdAt"}).AddRow("notification_1", "Posted successfully", link, createdAt))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM "Notifications" WHERE "organizationId" = $1 AND "deletedAt" IS NULL`)).
+		WithArgs("org_1").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(250))
+
+	store := NewPostgresStore(db)
+	got, err := store.ListPaginated(context.Background(), "org_1", 2, 100)
+	if err != nil {
+		t.Fatalf("list paginated: %v", err)
+	}
+	if got.Total != 250 || got.Page != 2 || got.Limit != 100 || !got.HasMore {
+		t.Fatalf("unexpected pagination metadata: %#v", got)
+	}
+	if len(got.Notifications) != 1 || got.Notifications[0].ID != "notification_1" || got.Notifications[0].Link == nil || *got.Notifications[0].Link != link {
+		t.Fatalf("unexpected notifications: %#v", got.Notifications)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreUpdateLastReadWritesUserTimestamp(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

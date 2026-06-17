@@ -47,11 +47,13 @@ database, Docker, auth, upload, and REST contracts.
 - `internal/enterprise`: Enterprise JWT-params route compatibility with safe
   invalid-token responses and explicit `501` for unported SaaS handoff/channel
   mutation flows.
-- `internal/media`: media library listing, local multipart upload,
-  SSRF-guarded public URL ingestion, cloud/external media save, metadata
-  updates, soft delete, and PostgreSQL-backed `"Media"` reads/writes.
-- `internal/notifications`: unread notification count, latest notification
-  list/read marker, and PostgreSQL-backed `"Notifications"`/`"User"` access.
+- `internal/media`: media library listing, local multipart upload, Cloudflare
+  R2 multipart create/sign/list/abort/complete flow, SSRF-guarded public URL
+  ingestion, cloud/external media save, metadata updates, soft delete, and
+  PostgreSQL-backed `"Media"` reads/writes.
+- `internal/notifications`: unread notification count, latest authenticated
+  notification list/read marker, public API paginated organization
+  notifications, and PostgreSQL-backed `"Notifications"`/`"User"` access.
 - `internal/sets`: organization-scoped content set list/create/update/delete
   and PostgreSQL-backed `"Sets"` reads/writes.
 - `internal/settings`: organization shortlink preference read/update and
@@ -62,8 +64,8 @@ database, Docker, auth, upload, and REST contracts.
   `"Subscription"`, signed public subscription downgrade side effects, and
   deterministic Stripe-compatible package tiers.
 - `internal/stripehook`: unauthenticated Stripe webhook route compatibility
-  with safe acknowledgement for irrelevant events and explicit `501` for
-  unported subscription mutation events.
+  with safe acknowledgement for irrelevant events plus DB-backed subscription
+  create/update/delete side effects when the subscription store is wired.
 - `internal/teams`: organization team listing, invite-link generation, role
   guarded member removal, and PostgreSQL-backed `"UserOrganization"`/`"User"`
   access.
@@ -109,8 +111,10 @@ activities on the provider task queue passed by the API workflow starter.
 
 - Root/monitor: `GET /`, `GET /monitor/queue/{name}`, `GET /health`.
 - Stripe webhooks: `POST /stripe` and `POST /stripe/` acknowledge irrelevant
-  events and return `501` for live subscription mutation events until the
-  Stripe mutation service is ported.
+  events; DB-backed mode handles subscription create/update/delete events by
+  upserting/deleting subscriptions and applying downgrade side effects. Raw
+  Stripe signature verification and live Stripe invoice/card retrieval remain
+  adapter gaps.
 - Enterprise: `POST /enterprise/create-user`, `POST /enterprise/url`,
   `POST /enterprise/delete-channel`. Invalid signed params return the same safe
   false-style bodies as Nest; valid handoff/channel mutation flows return `501`
@@ -232,6 +236,10 @@ activities on the provider task queue passed by the API workflow starter.
 - Media: `GET /media`, `POST /media/upload-server`,
   `POST /media/upload-simple`, `POST /media/save-media`,
   `POST /media/information`, `DELETE /media/{id}`,
+  `POST /media/create-multipart-upload`, `POST /media/prepare-upload-parts`,
+  `POST /media/list-parts`, `POST /media/sign-part`,
+  `POST /media/abort-multipart-upload`,
+  `POST /media/complete-multipart-upload`,
   `GET /media/video-options`, `GET /media/generate-video/{type}/allowed`,
   `POST /media/generate-image`, `POST /media/generate-image-with-prompt`,
   `POST /media/generate-video`, `POST /media/video/function`.
@@ -259,8 +267,9 @@ post `PUBLISHED`, list it back through the minified calendar/list contracts,
 and load the editor detail shape by post ID/group. The cross-package Temporal
 test for this lives in `internal/e2e`; the HTTP mocked-provider flow in
 `internal/httpserver` covers tag CRUD, connect, create, list, reschedule,
-media upload, image-bearing post payloads, old-post selector, detail, public
-preview, super-admin debug export, notification count/list read marker,
+media upload, R2 multipart upload completion, image-bearing post payloads,
+old-post selector, detail, public preview, super-admin debug export,
+notification count/list read marker,
 user profile/email notification preferences, organization selection,
 API-key rotation, admin errors/platforms/stats, billing
 read/check/trial/prorate/charges compatibility, autopost
@@ -271,8 +280,8 @@ OAuth authorize/token exchange, subscription read/tiers, set CRUD, shortlink
 preference read/update, signature CRUD/default lookup, team list/invite/delete,
 third-party provider list/add/list-media/import/delete, analytics fallback
 routes, public API-key `v1` is-connected/find-slot/upload/integration/group/post
-list coverage, Copilot credits/list fallback coverage, Stripe ignored-event
-webhook acknowledgement, Enterprise invalid-token safety response,
+list/notification pagination coverage, Copilot credits/list fallback coverage,
+Stripe ignored-event webhook acknowledgement, Enterprise invalid-token safety response,
 no-auth integration extension-refresh invalid-token coverage,
 public tracking route coverage,
 user tracking/SSO fallback/join-org coverage, integration plug/social adapter
@@ -288,7 +297,7 @@ feature-equivalent with the TypeScript orchestrator. Remaining work includes
 real social provider publish/comment adapters, token refresh workflows,
 real social provider analytics adapters,
 notifications/webhooks, repeat posts, media conversion, live Stripe
-checkout/portal/session creation and webhook subscription mutation flows,
+checkout/portal/session creation,
 Autopost Temporal workflow execution, real HeyGen/Reel.Farm provider API
 execution and media import, public API social auth/tool/status adapters,
 invite email delivery, email/streak workflows, no-auth social callback
@@ -296,7 +305,7 @@ flows backed by Redis/provider OAuth/page-fetching/chrome-extension refresh,
 live Copilot/Mastra/OpenAI runtime execution, post generator/agent graph
 execution, public agent insertion, provider page connect,
 Telegram/Moltbook live provider calls, Enterprise SaaS handoff/channel mutation
-internals, Stripe webhook mutation handling/signature validation, and any
+internals, Stripe webhook signature validation/live Stripe API lookups, and any
 remaining provider-specific route behavior. Do not add a custom polling
 scheduler as a shortcut; Temporal remains the durable workflow runtime for this
 migration.

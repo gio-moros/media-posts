@@ -99,6 +99,34 @@ variable "agent_media_sso_key" {
   sensitive   = true
 }
 
+variable "cloudflare_account_id" {
+  description = "Optional Cloudflare account ID for R2 multipart uploads, used only when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_access_key" {
+  description = "Optional Cloudflare R2 access key, used only when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_secret_access_key" {
+  description = "Optional Cloudflare R2 secret access key, used only when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "cloudflare_bucket_name" {
+  description = "Optional Cloudflare R2 bucket name, used only when create_runtime_secret is true."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "api_port" {
   description = "Container port used by cmd/api."
   type        = number

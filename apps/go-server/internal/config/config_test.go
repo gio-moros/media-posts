@@ -93,6 +93,28 @@ func TestLoadFromEnvReadsCloudflareBucketURL(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnvReadsCloudflareR2MultipartConfig(t *testing.T) {
+	t.Setenv("CLOUDFLARE_ACCOUNT_ID", "account_1")
+	t.Setenv("CLOUDFLARE_ACCESS_KEY", "access_1")
+	t.Setenv("CLOUDFLARE_SECRET_ACCESS_KEY", "secret_1")
+	t.Setenv("CLOUDFLARE_BUCKETNAME", "postiz-media")
+
+	cfg := LoadFromEnv()
+
+	if cfg.CloudflareAccountID != "account_1" {
+		t.Fatalf("expected cloudflare account id to be loaded, got %q", cfg.CloudflareAccountID)
+	}
+	if cfg.CloudflareAccessKey != "access_1" {
+		t.Fatalf("expected cloudflare access key to be loaded, got %q", cfg.CloudflareAccessKey)
+	}
+	if cfg.CloudflareSecretKey != "secret_1" {
+		t.Fatalf("expected cloudflare secret key to be loaded, got %q", cfg.CloudflareSecretKey)
+	}
+	if cfg.CloudflareBucketName != "postiz-media" {
+		t.Fatalf("expected cloudflare bucket name to be loaded, got %q", cfg.CloudflareBucketName)
+	}
+}
+
 func TestLoadFromEnvReadsAgentAPIKey(t *testing.T) {
 	t.Setenv("AGENT_API_KEY", "agent-secret")
 

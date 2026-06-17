@@ -18,7 +18,7 @@ func RegisterStripeRoutes(mux *http.ServeMux, service *stripehook.Service) {
 }
 
 func (s stripeRoutes) webhook(w http.ResponseWriter, r *http.Request) {
-	result, err := s.service.Handle(r.Body)
+	result, err := s.service.Handle(r.Context(), r.Body)
 	if err != nil {
 		switch {
 		case errors.Is(err, stripehook.ErrMutationNotImplemented):

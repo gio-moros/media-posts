@@ -12,16 +12,18 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/integration"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/media"
+	postiznotifications "github.com/gitroomhq/postiz-app/apps/go-server/internal/notifications"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 )
 
 type publicAPIRoutes struct {
-	cfg          config.Config
-	resolver     *account.ContextResolver
-	integrations *integration.Service
-	posts        *posts.Service
-	media        *media.Service
-	analytics    *analytics.Service
+	cfg             config.Config
+	resolver        *account.ContextResolver
+	integrations    *integration.Service
+	posts           *posts.Service
+	media           *media.Service
+	analytics       *analytics.Service
+	notificationSvc *postiznotifications.Service
 }
 
 type publicCreatePostRequest struct {
@@ -49,14 +51,15 @@ type publicIntegrationItem struct {
 	Customer   any    `json:"customer,omitempty"`
 }
 
-func RegisterPublicAPIRoutes(mux *http.ServeMux, cfg config.Config, resolver *account.ContextResolver, integrationService *integration.Service, postService *posts.Service, mediaService *media.Service, analyticsService *analytics.Service) {
+func RegisterPublicAPIRoutes(mux *http.ServeMux, cfg config.Config, resolver *account.ContextResolver, integrationService *integration.Service, postService *posts.Service, mediaService *media.Service, analyticsService *analytics.Service, notificationService *postiznotifications.Service) {
 	routes := publicAPIRoutes{
-		cfg:          cfg,
-		resolver:     resolver,
-		integrations: integrationService,
-		posts:        postService,
-		media:        mediaService,
-		analytics:    analyticsService,
+		cfg:             cfg,
+		resolver:        resolver,
+		integrations:    integrationService,
+		posts:           postService,
+		media:           mediaService,
+		analytics:       analyticsService,
+		notificationSvc: notificationService,
 	}
 
 	mux.HandleFunc("POST /public/v1/upload", routes.upload)
@@ -323,14 +326,25 @@ func (p publicAPIRoutes) socialURL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p publicAPIRoutes) notifications(w http.ResponseWriter, r *http.Request) {
-	if _, ok := p.resolve(w, r); !ok {
+	authContext, ok := p.resolve(w, r)
+	if !ok {
 		return
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"notifications": []any{},
-		"page":          page,
-	})
+	page, err := parseIntQuery(r, "page", 0)
+	if err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return
+	}
+	if p.notificationSvc == nil {
+		writeTextError(w, http.StatusInternalServerError, errors.New("notification service unavailable"))
+		return
+	}
+	result, err := p.notificationSvc.ListPaginated(r.Context(), authContext.Organization.ID, page)
+	if err != nil {
+		writeTextError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (p publicAPIRoutes) integrationSettings(w http.ResponseWriter, r *http.Request) {

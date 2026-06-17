@@ -43,12 +43,20 @@ locals {
     "AGENT_API_KEY",
     "CHATBASE_TOKEN",
     "AGENT_MEDIA_SSO_KEY",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_ACCESS_KEY",
+    "CLOUDFLARE_SECRET_ACCESS_KEY",
+    "CLOUDFLARE_BUCKETNAME",
   ])
 
   optional_secret_values = {
-    AGENT_API_KEY       = var.agent_api_key
-    CHATBASE_TOKEN      = var.chatbase_token
-    AGENT_MEDIA_SSO_KEY = var.agent_media_sso_key
+    AGENT_API_KEY                = var.agent_api_key
+    CHATBASE_TOKEN               = var.chatbase_token
+    AGENT_MEDIA_SSO_KEY          = var.agent_media_sso_key
+    CLOUDFLARE_ACCOUNT_ID        = var.cloudflare_account_id
+    CLOUDFLARE_ACCESS_KEY        = var.cloudflare_access_key
+    CLOUDFLARE_SECRET_ACCESS_KEY = var.cloudflare_secret_access_key
+    CLOUDFLARE_BUCKETNAME        = var.cloudflare_bucket_name
   }
 
   created_secret_data = merge(

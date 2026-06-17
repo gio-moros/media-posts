@@ -45,16 +45,44 @@ func TestServiceListUpdatesLastReadAndReturnsPreviousTimestamp(t *testing.T) {
 	}
 }
 
+func TestServiceListPaginatedUsesOrgScopeWithoutReadMarker(t *testing.T) {
+	store := &serviceStore{
+		paginated: PaginatedResponse{
+			Notifications: []PublicNotification{{ID: "notification_1", Content: "Posted successfully"}},
+			Total:         1,
+			Page:          2,
+			Limit:         100,
+			HasMore:       false,
+		},
+	}
+	service := NewService(store)
+
+	got, err := service.ListPaginated(context.Background(), "org_1", 2)
+	if err != nil {
+		t.Fatalf("list paginated: %v", err)
+	}
+	if got.Total != 1 || got.Page != 2 || store.paginatedOrgID != "org_1" || store.paginatedLimit != 100 {
+		t.Fatalf("unexpected paginated result=%#v store=%#v", got, store)
+	}
+	if store.updateUserID != "" {
+		t.Fatalf("public paginated list should not update a user read marker: %#v", store)
+	}
+}
+
 type serviceStore struct {
-	lastRead     time.Time
-	total        int
-	rows         []Notification
-	countOrgID   string
-	countSince   time.Time
-	listOrgID    string
-	listLimit    int
-	updateUserID string
-	updateWhen   time.Time
+	lastRead       time.Time
+	total          int
+	rows           []Notification
+	paginated      PaginatedResponse
+	countOrgID     string
+	countSince     time.Time
+	listOrgID      string
+	listLimit      int
+	paginatedOrgID string
+	paginatedPage  int
+	paginatedLimit int
+	updateUserID   string
+	updateWhen     time.Time
 }
 
 func (s *serviceStore) LastRead(_ context.Context, _ string) (time.Time, error) {
@@ -71,6 +99,16 @@ func (s *serviceStore) ListRecent(_ context.Context, orgID string, limit int) ([
 	s.listOrgID = orgID
 	s.listLimit = limit
 	return s.rows, nil
+}
+
+func (s *serviceStore) ListPaginated(_ context.Context, orgID string, page int, limit int) (PaginatedResponse, error) {
+	s.paginatedOrgID = orgID
+	s.paginatedPage = page
+	s.paginatedLimit = limit
+	if s.paginated.Notifications == nil {
+		return PaginatedResponse{Notifications: []PublicNotification{}, Page: page, Limit: limit}, nil
+	}
+	return s.paginated, nil
 }
 
 func (s *serviceStore) UpdateLastRead(_ context.Context, userID string, when time.Time) error {

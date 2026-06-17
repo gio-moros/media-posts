@@ -9,6 +9,7 @@ type Store interface {
 	LastRead(ctx context.Context, userID string) (time.Time, error)
 	CountSince(ctx context.Context, orgID string, since time.Time) (int, error)
 	ListRecent(ctx context.Context, orgID string, limit int) ([]Notification, error)
+	ListPaginated(ctx context.Context, orgID string, page int, limit int) (PaginatedResponse, error)
 	UpdateLastRead(ctx context.Context, userID string, when time.Time) error
 }
 
@@ -22,6 +23,13 @@ type Notification struct {
 	Content   string    `json:"content"`
 }
 
+type PublicNotification struct {
+	ID        string    `json:"id"`
+	Content   string    `json:"content"`
+	Link      *string   `json:"link"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type CountResponse struct {
 	Total int `json:"total"`
 }
@@ -29,6 +37,14 @@ type CountResponse struct {
 type ListResponse struct {
 	LastReadNotifications time.Time      `json:"lastReadNotifications"`
 	Notifications         []Notification `json:"notifications"`
+}
+
+type PaginatedResponse struct {
+	Notifications []PublicNotification `json:"notifications"`
+	Total         int                  `json:"total"`
+	Page          int                  `json:"page"`
+	Limit         int                  `json:"limit"`
+	HasMore       bool                 `json:"hasMore"`
 }
 
 func NewService(store Store) *Service {
@@ -66,4 +82,11 @@ func (s *Service) List(ctx context.Context, orgID string, userID string) (ListRe
 		LastReadNotifications: lastRead,
 		Notifications:         rows,
 	}, nil
+}
+
+func (s *Service) ListPaginated(ctx context.Context, orgID string, page int) (PaginatedResponse, error) {
+	if page < 0 {
+		page = 0
+	}
+	return s.store.ListPaginated(ctx, orgID, page, 100)
 }

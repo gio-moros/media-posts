@@ -37,13 +37,14 @@ type Store interface {
 }
 
 type Service struct {
-	store        Store
-	uploadDir    string
-	publicBase   string
-	externalBase string
-	now          func() time.Time
-	idGen        func() string
-	urlFetcher   URLFetcher
+	store           Store
+	uploadDir       string
+	publicBase      string
+	externalBase    string
+	now             func() time.Time
+	idGen           func() string
+	urlFetcher      URLFetcher
+	multipartClient MultipartClient
 }
 
 type Media struct {

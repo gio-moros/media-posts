@@ -127,6 +127,14 @@ func (s *subscriptionRouteStore) SubscriptionByOrganization(_ context.Context, o
 	return s.row, nil
 }
 
+func (s *subscriptionRouteStore) SubscriptionByCustomerID(_ context.Context, _ string) (*subscriptions.Subscription, error) {
+	return s.row, nil
+}
+
+func (s *subscriptionRouteStore) OrganizationIDByCustomerID(_ context.Context, _ string) (string, error) {
+	return "org_1", nil
+}
+
 func (s *subscriptionRouteStore) ActiveIntegrationCount(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
@@ -136,5 +144,17 @@ func (s *subscriptionRouteStore) DisableIntegrations(_ context.Context, _ string
 }
 
 func (s *subscriptionRouteStore) SetNonSuperAdminUsersDisabled(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
+func (s *subscriptionRouteStore) UpsertStripeSubscription(_ context.Context, _ subscriptions.StripeSubscriptionMutation) error {
+	return nil
+}
+
+func (s *subscriptionRouteStore) UpdateOrganizationTrialState(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
+func (s *subscriptionRouteStore) DeleteSubscriptionByCustomerID(_ context.Context, _ string) error {
 	return nil
 }

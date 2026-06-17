@@ -93,6 +93,89 @@ func TestServiceUploadFromURLFetchesWritesAndSavesRow(t *testing.T) {
 	}
 }
 
+func TestServiceMultipartUploadLifecycleUsesClientAndSavesCompletedMedia(t *testing.T) {
+	store := &recordingStore{}
+	client := &fakeMultipartClient{}
+	service := NewService(store, t.TempDir(), "http://frontend.local", "https://bucket.local")
+	service.idGen = func() string { return "r2key" }
+	service.SetMultipartClient(client)
+
+	created, err := service.CreateMultipartUpload(context.Background(), CreateMultipartUploadRequest{
+		File:     MultipartFile{Name: "video.mp4"},
+		FileHash: "hash_1",
+	})
+	if err != nil {
+		t.Fatalf("create multipart: %v", err)
+	}
+	if created.UploadID != "upload_1" || created.Key != "r2key.mp4" || client.createdContentType != "video/mp4" || client.createdFileHash != "hash_1" {
+		t.Fatalf("unexpected create result=%#v client=%#v", created, client)
+	}
+
+	prepared, err := service.PrepareUploadParts(context.Background(), PrepareUploadPartsRequest{PartData: struct {
+		Key      string       `json:"key"`
+		UploadID string       `json:"uploadId"`
+		Parts    []PartNumber `json:"parts"`
+	}{Key: "r2key.mp4", UploadID: "upload_1", Parts: []PartNumber{{Number: 1}, {Number: 2}}}})
+	if err != nil {
+		t.Fatalf("prepare parts: %v", err)
+	}
+	if prepared.PresignedURLs[2] != "https://upload.local/r2key.mp4/2" {
+		t.Fatalf("unexpected prepared parts: %#v", prepared)
+	}
+
+	completed, err := service.CompleteMultipartUpload(context.Background(), "org_1", CompleteMultipartUploadRequest{
+		Key:      "r2key.mp4",
+		UploadID: "upload_1",
+		File:     MultipartFile{Name: "Original.mp4"},
+		Parts:    []MultipartPart{{ETag: "etag_1", PartNumber: 1}},
+	})
+	if err != nil {
+		t.Fatalf("complete multipart: %v", err)
+	}
+	if completed.Location != "https://bucket.local/r2key.mp4" || completed.Saved.ID != "media_1" {
+		t.Fatalf("unexpected complete result: %#v", completed)
+	}
+	if store.savedOrgID != "org_1" || store.savedName != "r2key.mp4" || store.savedPath != "https://bucket.local/r2key.mp4" || store.savedOriginalName != "Original.mp4" {
+		t.Fatalf("unexpected saved media: %#v", store)
+	}
+}
+
+func TestServiceMultipartRejectsUnsupportedExtensions(t *testing.T) {
+	service := NewService(&recordingStore{}, t.TempDir(), "", "")
+	service.SetMultipartClient(&fakeMultipartClient{})
+
+	if _, err := service.CreateMultipartUpload(context.Background(), CreateMultipartUploadRequest{File: MultipartFile{Name: "archive.zip"}}); !errors.Is(err, ErrUnsupportedFile) {
+		t.Fatalf("expected ErrUnsupportedFile, got %v", err)
+	}
+	if _, err := service.CompleteMultipartUpload(context.Background(), "org_1", CompleteMultipartUploadRequest{Key: "archive.zip", UploadID: "upload_1", Parts: []MultipartPart{{ETag: "etag", PartNumber: 1}}}); !errors.Is(err, ErrUnsupportedFile) {
+		t.Fatalf("expected ErrUnsupportedFile on complete, got %v", err)
+	}
+}
+
+func TestDetectMultipartMimeSupportsAllowedUploadTypes(t *testing.T) {
+	cases := map[string]struct {
+		prefix []byte
+		want   string
+	}{
+		"jpeg": {prefix: []byte{0xff, 0xd8, 0xff, 0xe0}, want: "image/jpeg"},
+		"png":  {prefix: []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, want: "image/png"},
+		"gif":  {prefix: []byte("GIF89a"), want: "image/gif"},
+		"webp": {prefix: []byte("RIFF\x00\x00\x00\x00WEBP"), want: "image/webp"},
+		"avif": {prefix: []byte("\x00\x00\x00\x18ftypavif\x00\x00\x00\x00avif"), want: "image/avif"},
+		"bmp":  {prefix: []byte("BM\x00\x00"), want: "image/bmp"},
+		"tiff": {prefix: []byte{'I', 'I', 0x2a, 0x00}, want: "image/tiff"},
+		"mp4":  {prefix: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), want: "video/mp4"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := detectMultipartMime(tc.prefix); got != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestParseRemoteURLRejectsLocalhost(t *testing.T) {
 	if _, err := parseRemoteURL("https://127.0.0.1/photo.png"); !errors.Is(err, ErrInvalidMediaURL) {
 		t.Fatalf("expected invalid media url for localhost, got %v", err)
@@ -163,11 +246,42 @@ type fakeURLFetcher struct {
 	err  error
 }
 
+type fakeMultipartClient struct {
+	createdKey         string
+	createdContentType string
+	createdFileHash    string
+	completedKey       string
+}
+
 func (f fakeURLFetcher) Fetch(_ context.Context, _ string, _ int64) (FetchedRemoteFile, error) {
 	if f.err != nil {
 		return FetchedRemoteFile{}, f.err
 	}
 	return f.file, nil
+}
+
+func (f *fakeMultipartClient) CreateMultipartUpload(_ context.Context, key string, contentType string, fileHash string) (CreateMultipartUploadResponse, error) {
+	f.createdKey = key
+	f.createdContentType = contentType
+	f.createdFileHash = fileHash
+	return CreateMultipartUploadResponse{UploadID: "upload_1", Key: key}, nil
+}
+
+func (f *fakeMultipartClient) PresignUploadPart(_ context.Context, key string, _ string, partNumber int) (string, error) {
+	return "https://upload.local/" + key + "/" + string(rune('0'+partNumber)), nil
+}
+
+func (f *fakeMultipartClient) ListParts(_ context.Context, _ string, _ string) ([]MultipartPart, error) {
+	return []MultipartPart{{ETag: "etag_1", PartNumber: 1, Size: 10}}, nil
+}
+
+func (f *fakeMultipartClient) CompleteMultipartUpload(_ context.Context, key string, _ string, _ []MultipartPart) (CompleteMultipartUploadResponse, error) {
+	f.completedKey = key
+	return CompleteMultipartUploadResponse{Location: "https://bucket.local/" + key, Key: key}, nil
+}
+
+func (f *fakeMultipartClient) AbortMultipartUpload(_ context.Context, _ string, _ string) (map[string]any, error) {
+	return map[string]any{}, nil
 }
 
 func (s *recordingStore) SaveFile(_ context.Context, orgID string, name string, path string, originalName string) (Media, error) {

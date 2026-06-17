@@ -7,6 +7,7 @@ main_url             = "https://app.example.com"
 backend_internal_url = "http://postiz-go-api.postiz-go.svc.cluster.local"
 temporal_address     = "temporal-frontend.temporal.svc.cluster.local:7233"
 temporal_namespace   = "default"
+cloudflare_bucket_url = "https://media.example.com"
 
 runtime_secret_name = "postiz-go-runtime"
 

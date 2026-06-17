@@ -93,20 +93,93 @@ func TestServiceModifySubscriptionByOrgRejectsUnknownBilling(t *testing.T) {
 	}
 }
 
+func TestServiceCreateOrUpdateStripeSubscriptionAppliesSideEffectsAndUpserts(t *testing.T) {
+	cancelAt := time.Date(2026, 6, 18, 10, 0, 0, 0, time.UTC)
+	store := &subscriptionMemoryStore{
+		orgIDByCustomerID: "org_1",
+		row:               &Subscription{SubscriptionTier: "STANDARD"},
+		activeCount:       7,
+	}
+	service := NewService(store)
+
+	ok, err := service.CreateOrUpdateStripeSubscription(context.Background(), StripeSubscriptionMutation{
+		Identifier:       "checkout_1",
+		CustomerID:       "cus_1",
+		SubscriptionTier: "PRO",
+		Period:           "MONTHLY",
+		IsTrailing:       false,
+		CancelAt:         &cancelAt,
+	})
+	if err != nil {
+		t.Fatalf("create or update stripe subscription: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected stripe subscription mutation to succeed")
+	}
+	if store.upsert.OrganizationID != "org_1" || store.upsert.Identifier != "checkout_1" || store.upsert.TotalChannels != 30 {
+		t.Fatalf("unexpected upsert request: %#v", store.upsert)
+	}
+	if store.trialOrgID != "org_1" || store.trialIsTrailing {
+		t.Fatalf("unexpected trial state: org=%q trailing=%v", store.trialOrgID, store.trialIsTrailing)
+	}
+	if store.teamDisabled == nil || *store.teamDisabled {
+		t.Fatalf("expected team members to be enabled for PRO: %#v", store)
+	}
+}
+
+func TestServiceDeleteStripeSubscriptionDowngradesAndDeletes(t *testing.T) {
+	store := &subscriptionMemoryStore{
+		orgIDByCustomerID: "org_1",
+		row:               &Subscription{SubscriptionTier: "PRO"},
+		activeCount:       8,
+	}
+	service := NewService(store)
+
+	ok, err := service.DeleteStripeSubscription(context.Background(), "cus_1")
+	if err != nil {
+		t.Fatalf("delete stripe subscription: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected delete to succeed")
+	}
+	if store.disabledIntegrationCount != 8 || store.teamDisabled == nil || !*store.teamDisabled {
+		t.Fatalf("expected FREE downgrade side effects, got %#v", store)
+	}
+	if store.deletedCustomerID != "cus_1" {
+		t.Fatalf("expected deleted customer cus_1, got %q", store.deletedCustomerID)
+	}
+}
+
 type subscriptionMemoryStore struct {
 	row                      *Subscription
 	subscriptionLookupOrgID  string
+	customerSubscriptionID   string
+	orgIDByCustomerID        string
 	activeCount              int
 	activeCountOrgID         string
 	disabledIntegrationOrgID string
 	disabledIntegrationCount int
 	teamOrgID                string
 	teamDisabled             *bool
+	upsert                   StripeSubscriptionMutation
+	trialOrgID               string
+	trialIsTrailing          bool
+	deletedCustomerID        string
 }
 
 func (s *subscriptionMemoryStore) SubscriptionByOrganization(_ context.Context, orgID string) (*Subscription, error) {
 	s.subscriptionLookupOrgID = orgID
 	return s.row, nil
+}
+
+func (s *subscriptionMemoryStore) SubscriptionByCustomerID(_ context.Context, customerID string) (*Subscription, error) {
+	s.customerSubscriptionID = customerID
+	return s.row, nil
+}
+
+func (s *subscriptionMemoryStore) OrganizationIDByCustomerID(_ context.Context, customerID string) (string, error) {
+	s.customerSubscriptionID = customerID
+	return s.orgIDByCustomerID, nil
 }
 
 func (s *subscriptionMemoryStore) ActiveIntegrationCount(_ context.Context, orgID string) (int, error) {
@@ -123,5 +196,21 @@ func (s *subscriptionMemoryStore) DisableIntegrations(_ context.Context, orgID s
 func (s *subscriptionMemoryStore) SetNonSuperAdminUsersDisabled(_ context.Context, orgID string, disabled bool) error {
 	s.teamOrgID = orgID
 	s.teamDisabled = &disabled
+	return nil
+}
+
+func (s *subscriptionMemoryStore) UpsertStripeSubscription(_ context.Context, req StripeSubscriptionMutation) error {
+	s.upsert = req
+	return nil
+}
+
+func (s *subscriptionMemoryStore) UpdateOrganizationTrialState(_ context.Context, orgID string, isTrailing bool) error {
+	s.trialOrgID = orgID
+	s.trialIsTrailing = isTrailing
+	return nil
+}
+
+func (s *subscriptionMemoryStore) DeleteSubscriptionByCustomerID(_ context.Context, customerID string) error {
+	s.deletedCustomerID = customerID
 	return nil
 }

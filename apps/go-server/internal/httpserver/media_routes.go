@@ -36,7 +36,7 @@ func RegisterMediaRoutes(mux *http.ServeMux, cfg config.Config, resolver *accoun
 	mux.HandleFunc("POST /media/generate-image-with-prompt", routes.generateImage)
 	mux.HandleFunc("POST /media/generate-video", routes.emptyObject)
 	mux.HandleFunc("POST /media/video/function", routes.emptyObject)
-	mux.HandleFunc("POST /media/{endpoint}", routes.multipartPlaceholder)
+	mux.HandleFunc("POST /media/{endpoint}", routes.multipartUpload)
 	mux.HandleFunc("DELETE /media/{id}", routes.delete)
 }
 
@@ -173,11 +173,58 @@ func (m mediaRoutes) emptyObject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-func (m mediaRoutes) multipartPlaceholder(w http.ResponseWriter, r *http.Request) {
-	if _, ok := resolveAuthContext(w, r, m.cfg, m.resolver); !ok {
+func (m mediaRoutes) multipartUpload(w http.ResponseWriter, r *http.Request) {
+	authContext, ok := resolveAuthContext(w, r, m.cfg, m.resolver)
+	if !ok {
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("multipart cloud upload is not implemented in the Go migration"))
+	endpoint := r.PathValue("endpoint")
+	switch endpoint {
+	case "create-multipart-upload":
+		var req media.CreateMultipartUploadRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.CreateMultipartUpload(r.Context(), req)
+		writeMultipartResult(w, result, err)
+	case "prepare-upload-parts":
+		var req media.PrepareUploadPartsRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.PrepareUploadParts(r.Context(), req)
+		writeMultipartResult(w, result, err)
+	case "list-parts":
+		var req media.ListPartsRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.ListParts(r.Context(), req)
+		writeMultipartResult(w, result, err)
+	case "sign-part":
+		var req media.SignPartRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.SignPart(r.Context(), req)
+		writeMultipartResult(w, result, err)
+	case "abort-multipart-upload":
+		var req media.AbortMultipartUploadRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.AbortMultipartUpload(r.Context(), req)
+		writeMultipartResult(w, result, err)
+	case "complete-multipart-upload":
+		var req media.CompleteMultipartUploadRequest
+		if !decodeMultipartRequest(w, r, &req) {
+			return
+		}
+		result, err := m.service.CompleteMultipartUpload(r.Context(), authContext.Organization.ID, req)
+		writeMultipartResult(w, result, err)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 func (m mediaRoutes) uploadRequestContext(w http.ResponseWriter, r *http.Request) (account.AuthContext, *multipart.FileHeader, bool) {
@@ -202,7 +249,25 @@ func writeUploadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, media.ErrInvalidMediaName), errors.Is(err, media.ErrUnsupportedFile), errors.Is(err, media.ErrInvalidMediaURL), errors.Is(err, media.ErrFetchMediaURL):
 		writeTextError(w, http.StatusBadRequest, err)
+	case errors.Is(err, media.ErrMultipartUnavailable):
+		writeTextError(w, http.StatusNotImplemented, err)
 	default:
 		writeTextError(w, http.StatusInternalServerError, err)
 	}
+}
+
+func decodeMultipartRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
+		writeTextError(w, http.StatusBadRequest, err)
+		return false
+	}
+	return true
+}
+
+func writeMultipartResult(w http.ResponseWriter, result any, err error) {
+	if err != nil {
+		writeUploadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,10 +105,11 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	integrationService := integration.NewService(integrationStore)
 	postService := posts.NewService(postStore)
 	mediaService := postizmedia.NewService(mediaStore, t.TempDir(), "http://frontend.local", "")
+	mediaService.SetMultipartClient(&flowMultipartClient{})
 
 	mux := http.NewServeMux()
 	RegisterAuthRoutes(mux, cfg, account.NewService(account.Config{JWTSecret: secret}, accountStore))
-	RegisterStripeRoutes(mux, stripehook.NewService())
+	RegisterStripeRoutes(mux, stripehook.NewServiceWithSubscriptions(subscriptions.NewService(subscriptionStore)))
 	RegisterEnterpriseRoutes(mux, cfg)
 	RegisterPublicRoutes(mux, cfg, subscriptions.NewService(subscriptionStore))
 	RegisterUserRoutes(mux, cfg, resolver)
@@ -134,7 +136,7 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	RegisterTeamRoutes(mux, cfg, resolver, teams.NewService(teamStore, "http://frontend.local", secret))
 	RegisterThirdPartyRoutes(mux, cfg, resolver, thirdparty.NewService(thirdPartyStore, secret))
 	RegisterWebhookRoutes(mux, cfg, resolver, webhooks.NewService(webhookStore))
-	RegisterPublicAPIRoutes(mux, cfg, resolver, integrationService, postService, mediaService, analyticsService)
+	RegisterPublicAPIRoutes(mux, cfg, resolver, integrationService, postService, mediaService, analyticsService, notifications.NewService(notificationStore))
 	handler := withCommonHeaders(WithPostizCORS(cfg, mux))
 	token := mustRouteJWT(t, secret, "user_1")
 
@@ -186,6 +188,17 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if !stripeIgnoredBody["ok"] {
 		t.Fatalf("unexpected stripe ignored body: %#v", stripeIgnoredBody)
+	}
+	stripeSubscription := doJSONRequest(t, handler, http.MethodPost, "/stripe", "", `{"type":"customer.subscription.updated","data":{"object":{"customer":"cus_1","status":"active","metadata":{"service":"gitroom","uniqueId":"checkout_updated","billing":"PRO","period":"MONTHLY"}}}}`)
+	if stripeSubscription.Code != http.StatusOK {
+		t.Fatalf("stripe subscription: expected 200, got %d with body %q", stripeSubscription.Code, stripeSubscription.Body.String())
+	}
+	var stripeSubscriptionBody map[string]bool
+	if err := json.NewDecoder(stripeSubscription.Body).Decode(&stripeSubscriptionBody); err != nil {
+		t.Fatalf("stripe subscription decode: %v", err)
+	}
+	if !stripeSubscriptionBody["ok"] || subscriptionStore.upsert.Identifier != "checkout_updated" {
+		t.Fatalf("unexpected stripe subscription state body=%#v upsert=%#v", stripeSubscriptionBody, subscriptionStore.upsert)
 	}
 	enterpriseCreateInvalid := doJSONRequest(t, handler, http.MethodPost, "/enterprise/create-user", "", `{"params":"bad-token"}`)
 	if enterpriseCreateInvalid.Code != http.StatusOK {
@@ -1122,6 +1135,17 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	if len(publicIntegrationRows) != 1 || publicIntegrationRows[0].ID != integrationID || publicIntegrationRows[0].Identifier != integration.ProviderMock {
 		t.Fatalf("unexpected public integrations: %#v", publicIntegrationRows)
 	}
+	publicNotifications := doPublicJSONRequest(t, handler, http.MethodGet, "/public/v1/notifications?page=0", "api-key", "")
+	if publicNotifications.Code != http.StatusOK {
+		t.Fatalf("public notifications: expected 200, got %d with body %q", publicNotifications.Code, publicNotifications.Body.String())
+	}
+	var publicNotificationsBody notifications.PaginatedResponse
+	if err := json.NewDecoder(publicNotifications.Body).Decode(&publicNotificationsBody); err != nil {
+		t.Fatalf("public notifications decode: %v", err)
+	}
+	if publicNotificationsBody.Total != 1 || len(publicNotificationsBody.Notifications) != 1 || publicNotificationsBody.Notifications[0].Content != "Mock post published" {
+		t.Fatalf("unexpected public notifications: %#v", publicNotificationsBody)
+	}
 
 	slot := doJSONRequest(t, handler, http.MethodGet, "/posts/find-slot", token, "")
 	if slot.Code != http.StatusOK {
@@ -1146,6 +1170,28 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if uploadedMedia.ID == "" || uploadedMedia.Path == "" {
 		t.Fatalf("unexpected uploaded media: %#v", uploadedMedia)
+	}
+	multipartCreate := doJSONRequest(t, handler, http.MethodPost, "/media/create-multipart-upload", token, `{"file":{"name":"video.mp4"},"fileHash":"hash_1"}`)
+	if multipartCreate.Code != http.StatusOK {
+		t.Fatalf("create multipart: expected 200, got %d with body %q", multipartCreate.Code, multipartCreate.Body.String())
+	}
+	var multipartCreateBody postizmedia.CreateMultipartUploadResponse
+	if err := json.NewDecoder(multipartCreate.Body).Decode(&multipartCreateBody); err != nil {
+		t.Fatalf("create multipart decode: %v", err)
+	}
+	if multipartCreateBody.UploadID == "" || !strings.HasSuffix(multipartCreateBody.Key, ".mp4") {
+		t.Fatalf("unexpected multipart create body: %#v", multipartCreateBody)
+	}
+	multipartComplete := doJSONRequest(t, handler, http.MethodPost, "/media/complete-multipart-upload", token, `{"key":"`+multipartCreateBody.Key+`","uploadId":"`+multipartCreateBody.UploadID+`","file":{"name":"video.mp4"},"parts":[{"ETag":"etag_1","PartNumber":1}]}`)
+	if multipartComplete.Code != http.StatusOK {
+		t.Fatalf("complete multipart: expected 200, got %d with body %q", multipartComplete.Code, multipartComplete.Body.String())
+	}
+	var multipartCompleteBody postizmedia.CompleteMultipartUploadResponse
+	if err := json.NewDecoder(multipartComplete.Body).Decode(&multipartCompleteBody); err != nil {
+		t.Fatalf("complete multipart decode: %v", err)
+	}
+	if multipartCompleteBody.Location == "" || multipartCompleteBody.Saved.ID == "" || multipartCompleteBody.Saved.Path == "" {
+		t.Fatalf("unexpected multipart complete body: %#v", multipartCompleteBody)
 	}
 	publicUploadBody, publicUploadContentType := flowMultipartBody(t, "file", "public.png", tinyRoutePNG(), nil)
 	publicUpload := doPublicRequest(t, handler, http.MethodPost, "/public/v1/upload", "api-key", publicUploadBody, publicUploadContentType)
@@ -1531,6 +1577,28 @@ func (s *flowMediaStore) Delete(_ context.Context, orgID string, id string) (pos
 	return postizmedia.Media{}, nil
 }
 
+type flowMultipartClient struct{}
+
+func (m *flowMultipartClient) CreateMultipartUpload(_ context.Context, key string, _ string, _ string) (postizmedia.CreateMultipartUploadResponse, error) {
+	return postizmedia.CreateMultipartUploadResponse{UploadID: "upload_1", Key: key}, nil
+}
+
+func (m *flowMultipartClient) PresignUploadPart(_ context.Context, key string, _ string, partNumber int) (string, error) {
+	return "https://upload.local/" + key + "/" + strconv.Itoa(partNumber), nil
+}
+
+func (m *flowMultipartClient) ListParts(_ context.Context, _ string, _ string) ([]postizmedia.MultipartPart, error) {
+	return []postizmedia.MultipartPart{{ETag: "etag_1", PartNumber: 1}}, nil
+}
+
+func (m *flowMultipartClient) CompleteMultipartUpload(_ context.Context, key string, _ string, _ []postizmedia.MultipartPart) (postizmedia.CompleteMultipartUploadResponse, error) {
+	return postizmedia.CompleteMultipartUploadResponse{Location: "https://bucket.local/" + key, Key: key}, nil
+}
+
+func (m *flowMultipartClient) AbortMultipartUpload(_ context.Context, _ string, _ string) (map[string]any, error) {
+	return map[string]any{}, nil
+}
+
 type flowNotificationStore struct {
 	lastRead      time.Time
 	notifications []notifications.Notification
@@ -1555,6 +1623,32 @@ func (s *flowNotificationStore) ListRecent(_ context.Context, _ string, limit in
 		return s.notifications, nil
 	}
 	return s.notifications[:limit], nil
+}
+
+func (s *flowNotificationStore) ListPaginated(_ context.Context, _ string, page int, limit int) (notifications.PaginatedResponse, error) {
+	start := page * limit
+	if start >= len(s.notifications) {
+		return notifications.PaginatedResponse{Notifications: []notifications.PublicNotification{}, Total: len(s.notifications), Page: page, Limit: limit}, nil
+	}
+	end := start + limit
+	if end > len(s.notifications) {
+		end = len(s.notifications)
+	}
+	rows := make([]notifications.PublicNotification, 0, end-start)
+	for index, row := range s.notifications[start:end] {
+		rows = append(rows, notifications.PublicNotification{
+			ID:        "notification_" + strconv.Itoa(start+index+1),
+			Content:   row.Content,
+			CreatedAt: row.CreatedAt,
+		})
+	}
+	return notifications.PaginatedResponse{
+		Notifications: rows,
+		Total:         len(s.notifications),
+		Page:          page,
+		Limit:         limit,
+		HasMore:       end < len(s.notifications),
+	}, nil
 }
 
 func (s *flowNotificationStore) UpdateLastRead(_ context.Context, _ string, _ time.Time) error {
@@ -1634,6 +1728,10 @@ type flowSubscriptionStore struct {
 	row                      *subscriptions.Subscription
 	disabledIntegrationCount int
 	teamDisabled             *bool
+	upsert                   subscriptions.StripeSubscriptionMutation
+	trialOrgID               string
+	trialIsTrailing          bool
+	deletedCustomerID        string
 }
 
 func (s *flowSubscriptionStore) SubscriptionByOrganization(_ context.Context, orgID string) (*subscriptions.Subscription, error) {
@@ -1641,6 +1739,20 @@ func (s *flowSubscriptionStore) SubscriptionByOrganization(_ context.Context, or
 		return nil, nil
 	}
 	return s.row, nil
+}
+
+func (s *flowSubscriptionStore) SubscriptionByCustomerID(_ context.Context, customerID string) (*subscriptions.Subscription, error) {
+	if customerID != "cus_1" {
+		return nil, nil
+	}
+	return s.row, nil
+}
+
+func (s *flowSubscriptionStore) OrganizationIDByCustomerID(_ context.Context, customerID string) (string, error) {
+	if customerID != "cus_1" {
+		return "", nil
+	}
+	return "org_1", nil
 }
 
 func (s *flowSubscriptionStore) ActiveIntegrationCount(_ context.Context, orgID string) (int, error) {
@@ -1657,6 +1769,23 @@ func (s *flowSubscriptionStore) DisableIntegrations(_ context.Context, _ string,
 
 func (s *flowSubscriptionStore) SetNonSuperAdminUsersDisabled(_ context.Context, _ string, disabled bool) error {
 	s.teamDisabled = &disabled
+	return nil
+}
+
+func (s *flowSubscriptionStore) UpsertStripeSubscription(_ context.Context, req subscriptions.StripeSubscriptionMutation) error {
+	s.upsert = req
+	return nil
+}
+
+func (s *flowSubscriptionStore) UpdateOrganizationTrialState(_ context.Context, orgID string, isTrailing bool) error {
+	s.trialOrgID = orgID
+	s.trialIsTrailing = isTrailing
+	return nil
+}
+
+func (s *flowSubscriptionStore) DeleteSubscriptionByCustomerID(_ context.Context, customerID string) error {
+	s.deletedCustomerID = customerID
+	s.row = nil
 	return nil
 }
 
