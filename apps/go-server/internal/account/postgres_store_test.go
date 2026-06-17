@@ -171,6 +171,31 @@ func TestPostgresStoreActivateUserMarksUserActivated(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreUpdateLocalUserPasswordHashesPassword(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "User" SET password = $1, "updatedAt" = NOW() WHERE id = $2 AND "providerName" = $3`)).
+		WithArgs(anyString{}, "user_1", ProviderLocal).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	store := NewPostgresStore(db, "postiz-secret")
+	ok, err := store.UpdateLocalUserPassword(context.Background(), "user_1", "new-password")
+	if err != nil {
+		t.Fatalf("update local password: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected password update to affect a row")
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
 func TestPostgresStoreOrganizationsByUserIDMapsMembershipAndSubscription(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

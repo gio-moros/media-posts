@@ -93,6 +93,24 @@ func (s *PostgresStore) ActivateUser(ctx context.Context, id string) error {
 	return err
 }
 
+func (s *PostgresStore) UpdateLocalUserPassword(ctx context.Context, id string, password string) (bool, error) {
+	passwordHash, err := authcompat.HashPassword(password)
+	if err != nil {
+		return false, err
+	}
+
+	result, err := s.db.ExecContext(ctx, `UPDATE "User" SET password = $1, "updatedAt" = NOW() WHERE id = $2 AND "providerName" = $3`, passwordHash, id, ProviderLocal)
+	if err != nil {
+		return false, err
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
+}
+
 func (s *PostgresStore) OrganizationsByUserID(ctx context.Context, userID string) ([]Organization, error) {
 	const query = `SELECT o.id, o.name, COALESCE(o."apiKey", ''), o."isTrailing", o."allowTrial", uo.role, uo.disabled, uo."userId", COALESCE(s."subscriptionTier"::text, ''), COALESCE(s."totalChannels", 0), COALESCE(s."isLifetime", false) FROM "Organization" o JOIN "UserOrganization" uo ON uo."organizationId" = o.id LEFT JOIN "Subscription" s ON s."organizationId" = o.id WHERE uo."userId" = $1 ORDER BY o."createdAt" ASC`
 

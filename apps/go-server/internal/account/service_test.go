@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 )
@@ -275,11 +276,72 @@ func TestActivateReturnsFalseForInvalidOrAlreadyActivatedCodes(t *testing.T) {
 	}
 }
 
+func TestResetPasswordUpdatesLocalPasswordForValidToken(t *testing.T) {
+	ctx := context.Background()
+	store := &memoryStore{}
+	service := NewService(Config{JWTSecret: "postiz-secret"}, store)
+	token := mustSignJWT(t, map[string]any{
+		"id":      "user_1",
+		"expires": time.Now().Add(20 * time.Minute).Format("2006-01-02 15:04:05"),
+	})
+
+	ok, err := service.ResetPassword(ctx, token, "new-password", "new-password")
+	if err != nil {
+		t.Fatalf("reset password: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected reset to succeed")
+	}
+	if store.updatedPasswordUserID != "user_1" {
+		t.Fatalf("expected updated user user_1, got %q", store.updatedPasswordUserID)
+	}
+	if !authcompat.ComparePassword("new-password", store.updatedPasswordHash) {
+		t.Fatal("expected stored password hash to match new password")
+	}
+}
+
+func TestResetPasswordReturnsFalseForInvalidInputs(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(Config{JWTSecret: "postiz-secret"}, &memoryStore{})
+	expiredToken := mustSignJWT(t, map[string]any{
+		"id":      "user_1",
+		"expires": time.Now().Add(-time.Minute).Format("2006-01-02 15:04:05"),
+	})
+	validToken := mustSignJWT(t, map[string]any{
+		"id":      "user_1",
+		"expires": time.Now().Add(20 * time.Minute).Format(time.RFC3339),
+	})
+
+	for _, tc := range []struct {
+		name           string
+		token          string
+		password       string
+		repeatPassword string
+	}{
+		{name: "bad token", token: "bad-token", password: "new-password", repeatPassword: "new-password"},
+		{name: "expired", token: expiredToken, password: "new-password", repeatPassword: "new-password"},
+		{name: "mismatch", token: validToken, password: "new-password", repeatPassword: "other-password"},
+		{name: "too short", token: validToken, password: "pw", repeatPassword: "pw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, err := service.ResetPassword(ctx, tc.token, tc.password, tc.repeatPassword)
+			if err != nil {
+				t.Fatalf("reset password: %v", err)
+			}
+			if ok {
+				t.Fatal("expected reset to return false")
+			}
+		})
+	}
+}
+
 type memoryStore struct {
-	organizationCount int
-	users             map[string]User
-	created           CreateLocalOrgUser
-	activatedUserID   string
+	organizationCount     int
+	users                 map[string]User
+	created               CreateLocalOrgUser
+	activatedUserID       string
+	updatedPasswordUserID string
+	updatedPasswordHash   string
 }
 
 func (m *memoryStore) OrganizationCount(_ context.Context) (int, error) {
@@ -305,6 +367,16 @@ func (m *memoryStore) ActivateUser(_ context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+func (m *memoryStore) UpdateLocalUserPassword(_ context.Context, id string, password string) (bool, error) {
+	hash, err := authcompat.HashPassword(password)
+	if err != nil {
+		return false, err
+	}
+	m.updatedPasswordUserID = id
+	m.updatedPasswordHash = hash
+	return true, nil
 }
 
 func (m *memoryStore) CreateLocalOrganizationAndUser(_ context.Context, create CreateLocalOrgUser) (CreatedOrgUser, error) {

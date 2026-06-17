@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,12 +120,83 @@ func TestPublicStreamValidatesVideoURLBeforeProxying(t *testing.T) {
 	if invalidResponse.Code != http.StatusBadRequest {
 		t.Fatalf("invalid: expected status %d, got %d with body %q", http.StatusBadRequest, invalidResponse.Code, invalidResponse.Body.String())
 	}
+}
 
-	valid := httptest.NewRequest(http.MethodGet, "/public/stream?url=https://example.com/video.mp4", nil)
+func TestPublicStreamProxiesMP4WithHeaders(t *testing.T) {
+	restorePublicStreamClient(t, &http.Client{Transport: &fakePublicStreamRoundTripper{
+		responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header: http.Header{
+				"Content-Type":   []string{"video/mp4"},
+				"Content-Length": []string{"5"},
+				"Accept-Ranges":  []string{"bytes"},
+			},
+			Body: io.NopCloser(strings.NewReader("video")),
+		}},
+	}})
+	handler := publicRoutesTestHandler(config.Config{})
+
+	valid := httptest.NewRequest(http.MethodGet, "/public/stream?url=https://93.184.216.34/video.mp4", nil)
 	validResponse := httptest.NewRecorder()
 	handler.ServeHTTP(validResponse, valid)
-	if validResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("valid: expected status %d, got %d with body %q", http.StatusNotImplemented, validResponse.Code, validResponse.Body.String())
+	if validResponse.Code != http.StatusOK {
+		t.Fatalf("valid: expected status %d, got %d with body %q", http.StatusOK, validResponse.Code, validResponse.Body.String())
+	}
+	if validResponse.Body.String() != "video" {
+		t.Fatalf("unexpected proxied body %q", validResponse.Body.String())
+	}
+	if validResponse.Header().Get("Content-Type") != "video/mp4" {
+		t.Fatalf("expected video/mp4 content type, got %q", validResponse.Header().Get("Content-Type"))
+	}
+	if validResponse.Header().Get("Content-Length") != "5" {
+		t.Fatalf("expected content length 5, got %q", validResponse.Header().Get("Content-Length"))
+	}
+	if validResponse.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("expected accept-ranges bytes, got %q", validResponse.Header().Get("Accept-Ranges"))
+	}
+}
+
+func TestPublicStreamBlocksPrivateRedirectTargets(t *testing.T) {
+	restorePublicStreamClient(t, &http.Client{Transport: &fakePublicStreamRoundTripper{
+		responses: []*http.Response{{
+			StatusCode: http.StatusFound,
+			Status:     "302 Found",
+			Header:     http.Header{"Location": []string{"https://127.0.0.1/video.mp4"}},
+			Body:       io.NopCloser(bytes.NewReader(nil)),
+		}},
+	}})
+	handler := publicRoutesTestHandler(config.Config{})
+
+	request := httptest.NewRequest(http.MethodGet, "/public/stream?url=https://93.184.216.34/video.mp4", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusBadRequest, response.Code, response.Body.String())
+	}
+	if response.Body.String() != "Blocked URL\n" {
+		t.Fatalf("unexpected body %q", response.Body.String())
+	}
+}
+
+func TestPublicStreamLimitsRedirects(t *testing.T) {
+	responses := make([]*http.Response, 0, publicStreamMaxRedirects+1)
+	for i := 0; i <= publicStreamMaxRedirects; i++ {
+		responses = append(responses, &http.Response{
+			StatusCode: http.StatusFound,
+			Status:     "302 Found",
+			Header:     http.Header{"Location": []string{"https://93.184.216.34/video.mp4"}},
+			Body:       io.NopCloser(bytes.NewReader(nil)),
+		})
+	}
+	restorePublicStreamClient(t, &http.Client{Transport: &fakePublicStreamRoundTripper{responses: responses}})
+	handler := publicRoutesTestHandler(config.Config{})
+
+	request := httptest.NewRequest(http.MethodGet, "/public/stream?url=https://93.184.216.34/video.mp4", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusLoopDetected {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusLoopDetected, response.Code, response.Body.String())
 	}
 }
 
@@ -131,6 +204,34 @@ func publicRoutesTestHandler(cfg config.Config, subscriptionService ...*subscrip
 	mux := http.NewServeMux()
 	RegisterPublicRoutes(mux, cfg, subscriptionService...)
 	return withCommonHeaders(WithPostizCORS(cfg, mux))
+}
+
+func restorePublicStreamClient(t *testing.T, client *http.Client) {
+	t.Helper()
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	previous := publicStreamClient
+	publicStreamClient = client
+	t.Cleanup(func() {
+		publicStreamClient = previous
+	})
+}
+
+type fakePublicStreamRoundTripper struct {
+	responses []*http.Response
+}
+
+func (f *fakePublicStreamRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(f.responses) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	resp := f.responses[0]
+	f.responses = f.responses[1:]
+	resp.Request = req
+	return resp, nil
 }
 
 type publicSubscriptionStore struct {

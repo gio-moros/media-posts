@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/account"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
@@ -219,14 +220,15 @@ func TestAuthForgotRoutesReturnFalseFallbacks(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		path string
+		body string
 		want string
 	}{
-		{name: "forgot", path: "/auth/forgot", want: `{"forgot":false}` + "\n"},
-		{name: "forgot-return", path: "/auth/forgot-return", want: `{"reset":false}` + "\n"},
+		{name: "forgot", path: "/auth/forgot", body: `{"email":"user@example.com"}`, want: `{"forgot":false}` + "\n"},
+		{name: "forgot-return invalid", path: "/auth/forgot-return", body: `{"token":"reset","password":"new-password","repeatPassword":"new-password"}`, want: `{"reset":false}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"email":"user@example.com","code":"reset"}`))
+			request := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 
 			handler.ServeHTTP(response, request)
 
@@ -237,6 +239,42 @@ func TestAuthForgotRoutesReturnFalseFallbacks(t *testing.T) {
 				t.Fatalf("expected body %q, got %q", tc.want, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestAuthForgotReturnRouteResetsPasswordForValidToken(t *testing.T) {
+	store := &authRouteStore{}
+	cfg := config.Config{JWTSecret: "postiz-secret"}
+	service := account.NewService(account.Config{JWTSecret: cfg.JWTSecret}, store)
+	handler := authRoutesTestHandler(cfg, service)
+	token, err := authcompat.SignJWT(map[string]any{
+		"id":      "user_1",
+		"expires": time.Now().Add(20 * time.Minute).Format("2006-01-02 15:04:05"),
+	}, cfg.JWTSecret)
+	if err != nil {
+		t.Fatalf("sign reset jwt: %v", err)
+	}
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/auth/forgot-return", strings.NewReader(`{"token":"`+token+`","password":"new-password","repeatPassword":"new-password"}`))
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	if store.updatedPasswordUserID != "user_1" {
+		t.Fatalf("expected updated password user user_1, got %q", store.updatedPasswordUserID)
+	}
+	if !authcompat.ComparePassword("new-password", store.updatedPasswordHash) {
+		t.Fatal("expected password hash to match new password")
+	}
+
+	var body map[string]bool
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if !body["reset"] {
+		t.Fatal("expected reset=true response")
 	}
 }
 
@@ -386,10 +424,12 @@ func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
 }
 
 type authRouteStore struct {
-	organizationCount int
-	users             map[string]account.User
-	created           account.CreateLocalOrgUser
-	activatedUserID   string
+	organizationCount     int
+	users                 map[string]account.User
+	created               account.CreateLocalOrgUser
+	activatedUserID       string
+	updatedPasswordUserID string
+	updatedPasswordHash   string
 }
 
 func (s *authRouteStore) OrganizationCount(_ context.Context) (int, error) {
@@ -414,6 +454,16 @@ func (s *authRouteStore) ActivateUser(_ context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+func (s *authRouteStore) UpdateLocalUserPassword(_ context.Context, id string, password string) (bool, error) {
+	hash, err := authcompat.HashPassword(password)
+	if err != nil {
+		return false, err
+	}
+	s.updatedPasswordUserID = id
+	s.updatedPasswordHash = hash
+	return true, nil
 }
 
 func (s *authRouteStore) CreateLocalOrganizationAndUser(_ context.Context, create account.CreateLocalOrgUser) (account.CreatedOrgUser, error) {

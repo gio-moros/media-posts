@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +157,24 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	if !activateBody["can"] || accountStore.activatedUserID != "user_inactive" {
 		t.Fatalf("unexpected activation body/state: body=%#v activated=%q", activateBody, accountStore.activatedUserID)
 	}
+	resetToken, err := authcompat.SignJWT(map[string]any{
+		"id":      "user_1",
+		"expires": time.Now().Add(20 * time.Minute).Format("2006-01-02 15:04:05"),
+	}, secret)
+	if err != nil {
+		t.Fatalf("reset sign: %v", err)
+	}
+	reset := doJSONRequest(t, handler, http.MethodPost, "/auth/forgot-return", "", `{"token":"`+resetToken+`","password":"new-password","repeatPassword":"new-password"}`)
+	if reset.Code != http.StatusOK {
+		t.Fatalf("reset: expected 200, got %d with body %q", reset.Code, reset.Body.String())
+	}
+	var resetBody map[string]bool
+	if err := json.NewDecoder(reset.Body).Decode(&resetBody); err != nil {
+		t.Fatalf("reset decode: %v", err)
+	}
+	if !resetBody["reset"] || accountStore.updatedPasswordUserID != "user_1" {
+		t.Fatalf("unexpected reset body/state: body=%#v user=%q", resetBody, accountStore.updatedPasswordUserID)
+	}
 
 	stripeIgnored := doJSONRequest(t, handler, http.MethodPost, "/stripe", "", `{"type":"customer.created","data":{"object":{"metadata":{"service":"other"}}}}`)
 	if stripeIgnored.Code != http.StatusOK {
@@ -192,6 +212,23 @@ func TestMockProviderScheduleFlowOverHTTP(t *testing.T) {
 	}
 	if publicTrackBody["track"] == "" {
 		t.Fatalf("unexpected public track body: %#v", publicTrackBody)
+	}
+	restorePublicStreamClient(t, &http.Client{Transport: &fakePublicStreamRoundTripper{
+		responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+			Body:       io.NopCloser(strings.NewReader("mp4-data")),
+		}},
+	}})
+	publicStream := httptest.NewRecorder()
+	publicStreamRequest := httptest.NewRequest(http.MethodGet, "/public/stream?url=https://93.184.216.34/video.mp4", nil)
+	handler.ServeHTTP(publicStream, publicStreamRequest)
+	if publicStream.Code != http.StatusOK {
+		t.Fatalf("public stream: expected 200, got %d with body %q", publicStream.Code, publicStream.Body.String())
+	}
+	if publicStream.Body.String() != "mp4-data" || publicStream.Header().Get("Content-Type") != "video/mp4" {
+		t.Fatalf("unexpected public stream response body=%q content-type=%q", publicStream.Body.String(), publicStream.Header().Get("Content-Type"))
 	}
 	modifySubscriptionParams, err := authcompat.SignJWT(map[string]any{"orgId": "org_1", "billing": "STANDARD"}, secret)
 	if err != nil {
@@ -2202,7 +2239,9 @@ func (s *flowThirdPartyStore) Delete(_ context.Context, orgID string, id string)
 }
 
 type flowAccountStore struct {
-	activatedUserID string
+	activatedUserID       string
+	updatedPasswordUserID string
+	updatedPasswordHash   string
 }
 
 func (s *flowAccountStore) OrganizationCount(_ context.Context) (int, error) {
@@ -2224,6 +2263,16 @@ func (s *flowAccountStore) FindLocalUserByEmail(_ context.Context, email string)
 func (s *flowAccountStore) ActivateUser(_ context.Context, id string) error {
 	s.activatedUserID = id
 	return nil
+}
+
+func (s *flowAccountStore) UpdateLocalUserPassword(_ context.Context, id string, password string) (bool, error) {
+	hash, err := authcompat.HashPassword(password)
+	if err != nil {
+		return false, err
+	}
+	s.updatedPasswordUserID = id
+	s.updatedPasswordHash = hash
+	return true, nil
 }
 
 func (s *flowAccountStore) CreateLocalOrganizationAndUser(_ context.Context, create account.CreateLocalOrgUser) (account.CreatedOrgUser, error) {

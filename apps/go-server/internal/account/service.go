@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/authcompat"
 )
@@ -32,6 +33,7 @@ type Store interface {
 	OrganizationCount(ctx context.Context) (int, error)
 	FindLocalUserByEmail(ctx context.Context, email string) (*User, error)
 	ActivateUser(ctx context.Context, id string) error
+	UpdateLocalUserPassword(ctx context.Context, id string, password string) (bool, error)
 	CreateLocalOrganizationAndUser(ctx context.Context, create CreateLocalOrgUser) (CreatedOrgUser, error)
 }
 
@@ -206,6 +208,30 @@ func (s *Service) Activate(ctx context.Context, code string) (AuthResult, bool, 
 	return AuthResult{JWT: jwt}, true, nil
 }
 
+func (s *Service) ResetPassword(ctx context.Context, token string, password string, repeatPassword string) (bool, error) {
+	if len(password) < 3 || password != repeatPassword {
+		return false, nil
+	}
+
+	claims, err := authcompat.VerifyJWT(strings.TrimSpace(token), s.cfg.JWTSecret)
+	if err != nil {
+		return false, nil
+	}
+
+	userID := strings.TrimSpace(stringClaim(claims, "id"))
+	expires := strings.TrimSpace(stringClaim(claims, "expires"))
+	if userID == "" || expires == "" {
+		return false, nil
+	}
+
+	expiresAt, ok := parseResetExpiration(expires)
+	if !ok || expiresAt.Before(time.Now()) {
+		return false, nil
+	}
+
+	return s.store.UpdateLocalUserPassword(ctx, userID, password)
+}
+
 func (s *Service) jwtForUser(user User) (string, error) {
 	claims := map[string]any{
 		"id":                user.ID,
@@ -230,4 +256,17 @@ func stringClaim(claims map[string]any, key string) string {
 		return ""
 	}
 	return value
+}
+
+func parseResetExpiration(value string) (time.Time, bool) {
+	for _, layout := range []string{
+		"2006-01-02 15:04:05",
+		time.RFC3339,
+		time.RFC3339Nano,
+	} {
+		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
 }

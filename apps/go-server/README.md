@@ -120,10 +120,10 @@ activities on the provider task queue passed by the API workflow starter.
   `POST /auth/forgot-return`, `GET /auth/oauth-mobile-callback`,
   `GET /auth/oauth/{provider}`, `POST /auth/activate`,
   `POST /auth/resend-activation`, `POST /auth/oauth/{provider}/exists`.
-  Local auth is functional, including signed activation-code login; activation
-  email delivery, email/password recovery, and provider OAuth routes return safe
-  fallback bodies or explicit `501` adapter gaps until those adapters are
-  ported.
+  Local auth is functional, including signed activation-code login and signed
+  password-reset token handling; activation/password email delivery and provider
+  OAuth routes return safe fallback bodies or explicit `501` adapter gaps until
+  those adapters are ported.
 - Admin: `GET /admin/errors`, `GET /admin/errors/platforms`,
   `GET /admin/stats`.
 - Analytics: `GET /analytics/{integration}`,
@@ -205,9 +205,10 @@ activities on the provider task queue passed by the API workflow starter.
 - Public utility routes: `POST /public/t`, `POST /public/agent`,
   `POST /public/modify-subscription`, `GET /public/stream`. Tracking returns a
   stable `track` response and cookies locally; signed subscription modification
-  disables excess channels and non-superadmin memberships in DB-backed mode.
-  Valid agent handoff and MP4 stream proxying return `501` until their backing
-  services are ported.
+  disables excess channels and non-superadmin memberships in DB-backed mode; MP4
+  stream proxying validates public HTTPS URLs, revalidates redirects, and
+  forwards upstream media headers. Valid agent handoff returns `501` until its
+  backing service is ported.
 - Public API v1: API-key/OAuth-token authenticated compatibility for
   `POST /public/v1/upload`, `POST /public/v1/upload-from-url`,
   `GET /public/v1/find-slot/{id}`, `GET /public/v1/posts`,
@@ -293,8 +294,7 @@ execution and media import, public API social auth/tool/status adapters,
 invite email delivery, email/streak workflows, no-auth social callback
 flows backed by Redis/provider OAuth/page-fetching/chrome-extension refresh,
 live Copilot/Mastra/OpenAI runtime execution, post generator/agent graph
-execution, public agent insertion, SSRF-safe public MP4 streaming proxy, public
-subscription mutation, provider page connect,
+execution, public agent insertion, provider page connect,
 Telegram/Moltbook live provider calls, Enterprise SaaS handoff/channel mutation
 internals, Stripe webhook mutation handling/signature validation, and any
 remaining provider-specific route behavior. Do not add a custom polling

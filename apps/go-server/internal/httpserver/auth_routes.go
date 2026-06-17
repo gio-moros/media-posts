@@ -22,9 +22,11 @@ type authRequest struct {
 	Provider          string `json:"provider"`
 	Email             string `json:"email"`
 	Password          string `json:"password"`
+	RepeatPassword    string `json:"repeatPassword"`
 	Company           string `json:"company"`
 	DatafastVisitorID string `json:"datafast_visitor_id"`
 	Code              string `json:"code"`
+	Token             string `json:"token"`
 	RedirectURI       string `json:"redirect_uri"`
 }
 
@@ -98,7 +100,12 @@ func (a authRoutes) forgotReturn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"reset": false})
+	reset, err := a.service.ResetPassword(r.Context(), req.Token, req.Password, req.RepeatPassword)
+	if err != nil {
+		writeTextError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"reset": reset})
 }
 
 func (a authRoutes) oauthMobileCallback(w http.ResponseWriter, r *http.Request) {
