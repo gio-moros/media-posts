@@ -9,10 +9,16 @@ import (
 var (
 	ErrProviderPageInvalidRequest = errors.New("Invalid request")
 	ErrProviderPageNotSupported   = errors.New("Provider does not support page selection")
+	ErrProviderPageStateMissing   = errors.New("Organization not found")
+	ErrProviderPageStateStoreGap  = errors.New("no-auth provider page state store is not configured")
 )
 
 type ProviderPageFetcher interface {
 	FetchPageInformation(ctx context.Context, token string, data map[string]any) (ProviderPageInformation, error)
+}
+
+type ProviderPageStateStore interface {
+	OrganizationIDForState(ctx context.Context, state string) (string, error)
 }
 
 type ProviderPageInformation struct {
@@ -29,6 +35,10 @@ type ProviderPageConnectResponse struct {
 
 type providerPageSaver interface {
 	SaveProviderPage(ctx context.Context, orgID string, integrationID string, page ProviderPageInformation) error
+}
+
+func (s *Service) SetProviderPageStateStore(store ProviderPageStateStore) {
+	s.providerPageStateStore = store
 }
 
 func (s *Service) RegisterProviderPageFetcher(provider string, fetcher ProviderPageFetcher) {
@@ -76,4 +86,23 @@ func (s *Service) SaveProviderPage(ctx context.Context, orgID string, integratio
 		return ProviderPageConnectResponse{}, err
 	}
 	return ProviderPageConnectResponse{Success: true}, nil
+}
+
+func (s *Service) OrganizationIDForProviderPageState(ctx context.Context, state string) (string, error) {
+	state = strings.TrimSpace(state)
+	if state == "" {
+		return "", ErrProviderPageInvalidRequest
+	}
+	if s.providerPageStateStore == nil {
+		return "", ErrProviderPageStateStoreGap
+	}
+	orgID, err := s.providerPageStateStore.OrganizationIDForState(ctx, state)
+	if err != nil {
+		return "", err
+	}
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return "", ErrProviderPageStateMissing
+	}
+	return orgID, nil
 }

@@ -12,7 +12,7 @@ export const UserContext = createContext<
       orgId: string;
       tier: PricingInnerInterface;
       publicApi: string;
-      role: 'USER' | 'ADMIN' | 'SUPERADMIN';
+      role: 'USER' | 'ADMIN' | 'SUPERADMIN' | 'COMPLIANCE';
       totalChannels: number;
       isLifetime?: boolean;
       impersonate: boolean;
@@ -25,7 +25,7 @@ export const ContextWrapper: FC<{
   user: User & {
     orgId: string;
     tier: 'FREE' | 'STANDARD' | 'PRO' | 'ULTIMATE' | 'TEAM';
-    role: 'USER' | 'ADMIN' | 'SUPERADMIN';
+    role: 'USER' | 'ADMIN' | 'SUPERADMIN' | 'COMPLIANCE';
     publicApi: string;
     totalChannels: number;
   };

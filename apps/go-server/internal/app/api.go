@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/oauthapps"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/publicagent"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/reviews"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/sets"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/settings"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/signatures"
@@ -110,15 +112,45 @@ func NewAPIServerWithWorkflowControllers(cfg config.Config, logger *slog.Logger,
 		TelegramAPIBaseURL: cfg.TelegramAPIBaseURL,
 		MoltbookAPIBaseURL: cfg.MoltbookAPIBaseURL,
 	})
+	if cfg.RedisURL != "" {
+		if stateStore, err := integration.NewRedisProviderPageStateStore(cfg.RedisURL); err == nil {
+			integrationService.SetProviderPageStateStore(stateStore)
+		} else if logger != nil {
+			logger.Warn("failed to configure Redis provider page state store", "error", err)
+		}
+	}
+	reviewService := reviews.NewService(reviews.Config{FrontendURL: cfg.FrontendURL}, reviews.NewPostgresStore(db))
+	reviewService.SetWorkflowStarter(starter)
+	reviewService.SetEmailSender(emailService)
 	postService := posts.NewServiceWithWorkflowStarter(posts.NewPostgresStore(db), starter)
+	postService.SetReviewSubmitter(reviewService)
 	autopostService := autopost.NewServiceWithWorkflowController(autopost.NewPostgresStore(db), autopostWorkflows)
 	autopostService.SetPostCreator(postService)
+	if cfg.OpenAIAPIKey != "" {
+		autopostService.SetContentGenerator(autopost.NewOpenAIContentGenerator(cfg.OpenAIAPIKey, cfg.OpenAIChatModel))
+	}
 	commentService := comments.NewService(comments.NewPostgresStore(db))
 	copilotService := copilot.NewServiceWithStore(copilot.NewPostgresStore(db))
+	if cfg.OpenAIAPIKey != "" {
+		copilotService.SetRuntimeCompleter(copilot.NewOpenAIChatCompleter(cfg.OpenAIAPIKey, cfg.OpenAIChatModel))
+	}
 	mediaService := media.NewService(media.NewPostgresStore(db), cfg.UploadDirectory, cfg.FrontendURL, cfg.CloudflareBucketURL)
 	if cfg.OpenAIAPIKey != "" {
 		mediaService.SetImageGenerator(media.NewOpenAIImageGenerator(cfg.OpenAIAPIKey, cfg.OpenAIImageModel))
 	}
+	autopostService.SetImageCreator(autopost.ImageCreatorFunc(func(ctx context.Context, orgID string, prompt string) (posts.MediaInput, error) {
+		row, err := mediaService.GenerateImageWithPrompt(ctx, orgID, prompt)
+		if err != nil {
+			return posts.MediaInput{}, err
+		}
+		return posts.MediaInput{
+			ID:                 row.ID,
+			Path:               row.Path,
+			Alt:                derefString(row.Alt),
+			Thumbnail:          derefString(row.Thumbnail),
+			ThumbnailTimestamp: row.ThumbnailTimestamp,
+		}, nil
+	}))
 	if r2Client, err := media.NewR2MultipartClient(media.R2Config{
 		AccountID:  cfg.CloudflareAccountID,
 		AccessKey:  cfg.CloudflareAccessKey,
@@ -136,8 +168,20 @@ func NewAPIServerWithWorkflowControllers(cfg config.Config, logger *slog.Logger,
 	subscriptionService := subscriptions.NewService(subscriptionStore)
 	teamService := teams.NewServiceWithEmailSender(teams.NewPostgresStore(db), cfg.FrontendURL, cfg.JWTSecret, emailService)
 	thirdPartyService := thirdparty.NewService(thirdparty.NewPostgresStore(db), cfg.JWTSecret)
+	thirdPartyService.RegisterProviderClient("heygen", thirdparty.NewHeyGenClient(cfg.HeyGenAPIBaseURL))
+	thirdPartyService.RegisterProviderClient("reelfarm", thirdparty.NewReelFarmClient(cfg.ReelFarmAPIBaseURL))
+	thirdPartyService.SetMediaImporter(thirdparty.MediaImportFunc(func(ctx context.Context, orgID string, rawURL string, _ string) (any, error) {
+		return mediaService.UploadFromURL(ctx, orgID, rawURL)
+	}))
 	userSettingsService := users.NewService(users.NewPostgresStore(db, cfg.JWTSecret))
 	webhookService := webhooks.NewService(webhooks.NewPostgresStore(db))
 
-	return httpserver.NewWithPostizServices(cfg, logger, service, resolver, adminService, analyticsService, announcementService, approvedAppsService, autopostService, billingService, oauthAppService, integrationService, postService, commentService, copilotService, mediaService, notificationService, publicAgentService, setService, settingsService, signatureService, subscriptionService, teamService, thirdPartyService, userSettingsService, webhookService)
+	return httpserver.NewWithPostizServices(cfg, logger, service, resolver, adminService, analyticsService, announcementService, approvedAppsService, autopostService, billingService, oauthAppService, integrationService, postService, commentService, copilotService, mediaService, notificationService, publicAgentService, reviewService, setService, settingsService, signatureService, subscriptionService, teamService, thirdPartyService, userSettingsService, webhookService)
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

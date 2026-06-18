@@ -167,6 +167,56 @@ func TestPublisherMarksNonQueuedPostAsError(t *testing.T) {
 	}
 }
 
+func TestPublisherBlocksUnapprovedQueuedPostBeforeProviderPublish(t *testing.T) {
+	store := &publisherStore{
+		first: queuedWorkflowPost("post_1", WorkflowIntegration{
+			ID:                 "integration_1",
+			OrganizationID:     "org_1",
+			ProviderIdentifier: "mock",
+			Name:               "Mock Channel",
+		}),
+		thread: []WorkflowPost{
+			*queuedWorkflowPost("post_1", WorkflowIntegration{
+				ID:                 "integration_1",
+				OrganizationID:     "org_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			}),
+		},
+		approvalRequired: true,
+		approved:         false,
+	}
+	provider := &staticProviderPublisher{result: PublishResult{ReleaseID: "release_1", ReleaseURL: "https://example.test/release_1"}}
+	publisher := NewPublisher(store)
+	publisher.RegisterProvider("mock", provider)
+
+	err := publisher.PublishPost(context.Background(), PublishRequest{
+		OrganizationID: "org_1",
+		PostID:         "post_1",
+	})
+	if !errors.Is(err, ErrPostNotApproved) {
+		t.Fatalf("expected ErrPostNotApproved, got %v", err)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("expected provider not to be called for unapproved post, got %d calls", provider.calls)
+	}
+	if store.approvalLookup != (postLookup{orgID: "org_1", postID: "post_1"}) {
+		t.Fatalf("unexpected approval lookup: %#v", store.approvalLookup)
+	}
+	if len(store.stateChanges) != 1 || store.stateChanges[0] != (stateChange{postID: "post_1", state: posts.StateDraft, message: "Compliance approval required"}) {
+		t.Fatalf("unexpected state changes: %#v", store.stateChanges)
+	}
+	if len(store.notifications) != 1 || store.notifications[0] != (notificationRecord{
+		orgID:   "org_1",
+		content: "Post approval is required before publishing on mock for Mock Channel",
+	}) {
+		t.Fatalf("unexpected notifications: %#v", store.notifications)
+	}
+	if store.published.postID != "" {
+		t.Fatalf("expected no publish, got %#v", store.published)
+	}
+}
+
 func TestPublisherNotifiesWhenRefreshNeeded(t *testing.T) {
 	store := &publisherStore{
 		first: queuedWorkflowPost("post_1", WorkflowIntegration{
@@ -869,6 +919,9 @@ type publisherStore struct {
 	webhookLookup         webhookLookup
 	webhookPayload        []WorkflowWebhookPost
 	webhookPayloadLookup  postLookup
+	approvalRequired      bool
+	approved              bool
+	approvalLookup        postLookup
 }
 
 type postLookup struct {
@@ -958,6 +1011,14 @@ func (s *publisherStore) NotificationEmailRecipients(_ context.Context, orgID st
 		return s.emailRecipientsByType[notificationType], nil
 	}
 	return s.emailRecipients, nil
+}
+
+func (s *publisherStore) ApprovedForPublish(_ context.Context, orgID string, postID string) (bool, error) {
+	s.approvalLookup = postLookup{orgID: orgID, postID: postID}
+	if !s.approvalRequired {
+		return true, nil
+	}
+	return s.approved, nil
 }
 
 func (s *publisherStore) SetOrganizationStreak(_ context.Context, orgID string, action WorkflowStreakAction) error {

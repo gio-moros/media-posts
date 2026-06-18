@@ -102,7 +102,7 @@ resource "kubernetes_deployment_v1" "api" {
           name              = "api"
           image             = var.image
           image_pull_policy = var.image_pull_policy
-          command           = ["/app/postiz-api"]
+          command           = ["/app/gomposter-api"]
 
           port {
             name           = "http"
@@ -241,7 +241,7 @@ resource "kubernetes_deployment_v1" "worker" {
           name              = "worker"
           image             = var.image
           image_pull_policy = var.image_pull_policy
-          command           = ["/app/postiz-worker"]
+          command           = ["/app/gomposter-worker"]
 
           env_from {
             config_map_ref {

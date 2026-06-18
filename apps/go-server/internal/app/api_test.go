@@ -1026,7 +1026,7 @@ func TestNewAPIHandlerWiresThirdPartyRouteToPostgresStore(t *testing.T) {
 	}
 }
 
-func TestNewAPIHandlerWithWorkflowStarterStartsWorkflowAfterPostCreate(t *testing.T) {
+func TestNewAPIHandlerWithWorkflowStarterSubmitsPostForComplianceReview(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock: %v", err)
@@ -1048,8 +1048,33 @@ func TestNewAPIHandlerWithWorkflowStarterStartsWorkflowAfterPostCreate(t *testin
 		WillReturnRows(sqlmock.NewRows([]string{"id", "organizationId", "providerIdentifier", "name", "picture"}).
 			AddRow("integration_1", "org_1", "mock", "Mock Channel", ""))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "Post" (id, state, "publishDate", "organizationId", "integrationId", content, delay, "group", "parentPostId", settings, image, "creationMethod", "intervalInDays", "approvedSubmitForOrder", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11, $12, $13, 'NO', NOW(), NOW()) ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, "publishDate" = EXCLUDED."publishDate", "integrationId" = EXCLUDED."integrationId", content = EXCLUDED.content, delay = EXCLUDED.delay, "group" = EXCLUDED."group", "parentPostId" = EXCLUDED."parentPostId", settings = EXCLUDED.settings, image = EXCLUDED.image, "creationMethod" = EXCLUDED."creationMethod", "intervalInDays" = EXCLUDED."intervalInDays", "lastMessageId" = NULL, "submittedForOrderId" = NULL, "updatedAt" = NOW() RETURNING id`)).
-		WithArgs(sqlmock.AnyArg(), "QUEUE", sqlmock.AnyArg(), "org_1", "integration_1", "Hello", 0, sqlmock.AnyArg(), "", `{"__type":"mock"}`, "[]", "WEB", nil).
+		WithArgs(sqlmock.AnyArg(), "DRAFT", sqlmock.AnyArg(), "org_1", "integration_1", "Hello", 0, sqlmock.AnyArg(), "", `{"__type":"mock"}`, "[]", "WEB", nil).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("post_1"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT u.id, u.email, uo.role FROM "UserOrganization" uo JOIN "User" u ON u.id = uo."userId" WHERE uo."organizationId" = $1 AND uo.disabled = false AND uo.role IN ($2) AND u."activated" = true ORDER BY uo."createdAt" ASC`)).
+		WithArgs("org_1", "COMPLIANCE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "role"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT u.id, u.email, uo.role FROM "UserOrganization" uo JOIN "User" u ON u.id = uo."userId" WHERE uo."organizationId" = $1 AND uo.disabled = false AND uo.role IN ($2, $3) AND u."activated" = true ORDER BY uo."createdAt" ASC`)).
+		WithArgs("org_1", "ADMIN", "SUPERADMIN").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "role"}).
+			AddRow("user_1", "user@example.com", "ADMIN"))
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "PostReview" (id, "organizationId", "submitterUserId", status, "requestedPublishDate", snapshot, "policySnapshot", "createdAt", "updatedAt") VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, NULLIF($7, ''), NOW(), NOW()) RETURNING id, "organizationId", COALESCE("submitterUserId", ''), status, "requestedPublishDate", COALESCE(snapshot, ''), COALESCE("policySnapshot", ''), "createdAt", "updatedAt"`)).
+		WithArgs(sqlmock.AnyArg(), "org_1", "user_1", "PENDING", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"status":"manual_review_required"}`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "organizationId", "submitterUserId", "status", "requestedPublishDate", "snapshot", "policySnapshot", "createdAt", "updatedAt"}).
+			AddRow("review_1", "org_1", "user_1", "PENDING", time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC), "{}", `{"status":"manual_review_required"}`, time.Date(2026, 6, 17, 9, 0, 0, 0, time.UTC), time.Date(2026, 6, 17, 9, 0, 0, 0, time.UTC)))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "PostReviewPost" (id, "reviewId", "postId", "integrationId", "integrationName", "providerIdentifier", "group", content, "createdAt") VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, NULLIF($7, ''), NULLIF($8, ''), NOW())`)).
+		WithArgs(sqlmock.AnyArg(), "review_1", "post_1", "integration_1", "Mock Channel", "mock", sqlmock.AnyArg(), "Hello").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "PostReviewEvent" (id, "reviewId", "organizationId", "actorUserId", type, payload, "createdAt") VALUES ($1, $2, $3, NULLIF($4, ''), 'SUBMITTED', $5, NOW())`)).
+		WithArgs(sqlmock.AnyArg(), "review_1", "org_1", "user_1", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "PostReviewEmail" (id, "reviewId", "organizationId", "recipientUserId", "recipientEmail", subject, html, status, attempts, "createdAt", "updatedAt") VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, 'QUEUED', 0, NOW(), NOW())`)).
+		WithArgs(sqlmock.AnyArg(), "review_1", "org_1", "user_1", "user@example.com", "Gomposter compliance review required", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "PostReviewEvent" (id, "reviewId", "organizationId", type, payload, "createdAt") VALUES ($1, $2, $3, 'EMAIL_QUEUED', $4, NOW())`)).
+		WithArgs(sqlmock.AnyArg(), "review_1", "org_1", `{"recipients":1}`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 
 	token, err := authcompat.SignJWT(map[string]any{"id": "user_1"}, "postiz-secret")
 	if err != nil {
@@ -1068,11 +1093,15 @@ func TestNewAPIHandlerWithWorkflowStarterStartsWorkflowAfterPostCreate(t *testin
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
 	}
-	if len(starter.started) != 1 {
-		t.Fatalf("expected one workflow start, got %#v", starter.started)
+	if len(starter.started) != 0 {
+		t.Fatalf("expected no workflow start before approval, got %#v", starter.started)
 	}
-	if starter.started[0] != (posts.StartPostWorkflowRequest{OrganizationID: "org_1", PostID: "post_1", TaskQueue: "mock", State: "QUEUE"}) {
-		t.Fatalf("unexpected workflow start: %#v", starter.started[0])
+	var body []posts.CreatePostResult
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(body) != 1 || body[0].ReviewID != "review_1" || body[0].ReviewStatus != "PENDING" {
+		t.Fatalf("unexpected create body: %#v", body)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)

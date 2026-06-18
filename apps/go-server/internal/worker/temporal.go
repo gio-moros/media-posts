@@ -242,7 +242,7 @@ func (a *Activities) DigestEmailActivity(ctx context.Context, input DigestEmailA
 		if len(digests) == 0 {
 			continue
 		}
-		subject := "[Postiz] Your latest notifications"
+		subject := "[Gomposter] Your latest notifications"
 		if len(digests) == 1 {
 			subject = digests[0].Title
 		}
@@ -417,7 +417,8 @@ func terminalPublishError(err error) bool {
 		errors.Is(err, ErrPostNotQueued) ||
 		errors.Is(err, ErrUnsupportedProvider) ||
 		errors.Is(err, ErrRefreshNeeded) ||
-		errors.Is(err, ErrIntegrationDisabled) {
+		errors.Is(err, ErrIntegrationDisabled) ||
+		errors.Is(err, ErrPostNotApproved) {
 		return true
 	}
 	var providerErr *ProviderPublishError
@@ -439,6 +440,8 @@ func publishActivityErrorType(err error) string {
 		return "refresh_needed"
 	case errors.Is(err, ErrIntegrationDisabled):
 		return "integration_disabled"
+	case errors.Is(err, ErrPostNotApproved):
+		return "post_not_approved"
 	}
 	var providerErr *ProviderPublishError
 	if errors.As(err, &providerErr) {

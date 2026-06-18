@@ -361,7 +361,7 @@ func TestDigestEmailActivitySendsBatchedPreferenceFilteredEmails(t *testing.T) {
 	if gotByRecipient["success@example.com"] != (emailMessage{subject: "Published", html: "Published message"}) {
 		t.Fatalf("unexpected success recipient email: %#v", gotByRecipient["success@example.com"])
 	}
-	if gotByRecipient["both@example.com"] != (emailMessage{subject: "[Postiz] Your latest notifications", html: "Published message<br/>Failed message"}) {
+	if gotByRecipient["both@example.com"] != (emailMessage{subject: "[Gomposter] Your latest notifications", html: "Published message<br/>Failed message"}) {
 		t.Fatalf("unexpected combined recipient email: %#v", gotByRecipient["both@example.com"])
 	}
 	if gotByRecipient["info@example.com"] != (emailMessage{subject: "Info", html: "Info message"}) {

@@ -11,7 +11,9 @@ import (
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/autopost"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/config"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/email"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/media"
 	"github.com/gitroomhq/postiz-app/apps/go-server/internal/posts"
+	"github.com/gitroomhq/postiz-app/apps/go-server/internal/reviews"
 	postizworker "github.com/gitroomhq/postiz-app/apps/go-server/internal/worker"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"go.temporal.io/sdk/client"
@@ -44,6 +46,26 @@ func main() {
 	postService := posts.NewService(postStore)
 	autopostService := autopost.NewService(autopost.NewPostgresStore(db))
 	autopostService.SetPostCreator(postService)
+	if cfg.OpenAIAPIKey != "" {
+		autopostService.SetContentGenerator(autopost.NewOpenAIContentGenerator(cfg.OpenAIAPIKey, cfg.OpenAIChatModel))
+	}
+	mediaService := media.NewService(media.NewPostgresStore(db), cfg.UploadDirectory, cfg.FrontendURL, cfg.CloudflareBucketURL)
+	if cfg.OpenAIAPIKey != "" {
+		mediaService.SetImageGenerator(media.NewOpenAIImageGenerator(cfg.OpenAIAPIKey, cfg.OpenAIImageModel))
+	}
+	autopostService.SetImageCreator(autopost.ImageCreatorFunc(func(ctx context.Context, orgID string, prompt string) (posts.MediaInput, error) {
+		row, err := mediaService.GenerateImageWithPrompt(ctx, orgID, prompt)
+		if err != nil {
+			return posts.MediaInput{}, err
+		}
+		return posts.MediaInput{
+			ID:                 row.ID,
+			Path:               row.Path,
+			Alt:                optionalString(row.Alt),
+			Thumbnail:          optionalString(row.Thumbnail),
+			ThumbnailTimestamp: row.ThumbnailTimestamp,
+		}, nil
+	}))
 	publisher := postizworker.NewPublisher(postizworker.NewPostgresStore(db))
 	if cfg.TelegramToken != "" {
 		publisher.RegisterProvider("telegram", postizworker.NewTelegramPublisher(postizworker.TelegramPublisherConfig{
@@ -65,6 +87,10 @@ func main() {
 		SMTPUser:     cfg.EmailUser,
 		SMTPPassword: cfg.EmailPass,
 	})
+	reviewService := reviews.NewService(reviews.Config{FrontendURL: cfg.FrontendURL}, reviews.NewPostgresStore(db))
+	reviewService.SetWorkflowStarter(postizworker.NewTemporalStarter(temporalClient))
+	reviewService.SetEmailSender(emailService)
+	postService.SetReviewSubmitter(reviewService)
 	publisher.SetEmailSender(emailService)
 	publisher.SetDigestEmailNotifier(postizworker.NewTemporalDigestEmailNotifier(temporalClient))
 	publisher.SetStreakNotifier(postizworker.NewTemporalStreakNotifier(temporalClient))
@@ -82,11 +108,29 @@ func main() {
 		os.Exit(1)
 	}
 	defer stopWorkers(activityWorkers)
+	dispatcherCtx, stopDispatcher := context.WithCancel(context.Background())
+	defer stopDispatcher()
+	go runReviewEmailDispatcher(dispatcherCtx, logger, reviewService)
 
 	logger.Info("worker listening", "workflow_task_queue", postizworker.MainTaskQueue, "activity_task_queues", postizworker.ProviderActivityTaskQueues(cfg.WorkerTaskQueues), "temporal_address", cfg.TemporalAddress, "temporal_namespace", cfg.TemporalNS)
 	if err := workflowWorker.Run(temporalworker.InterruptCh()); err != nil {
 		logger.Error("worker stopped", "error", err)
 		os.Exit(1)
+	}
+}
+
+func runReviewEmailDispatcher(ctx context.Context, logger *slog.Logger, service *reviews.Service) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := service.SendPendingEmails(ctx, 25); err != nil && logger != nil {
+			logger.Warn("compliance review email dispatch failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -109,6 +153,13 @@ func stopWorkers(workers []temporalworker.Worker) {
 	for index := len(workers) - 1; index >= 0; index-- {
 		workers[index].Stop()
 	}
+}
+
+func optionalString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func openDatabase(databaseURL string) (*sql.DB, func(), error) {

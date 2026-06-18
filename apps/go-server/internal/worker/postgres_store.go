@@ -119,6 +119,24 @@ func (s *PostgresStore) NotificationEmailRecipients(ctx context.Context, orgID s
 	return recipients, nil
 }
 
+func (s *PostgresStore) ApprovedForPublish(ctx context.Context, orgID string, postID string) (bool, error) {
+	const query = `SELECT EXISTS (
+		SELECT 1
+		FROM "PostReviewPost" rp
+		JOIN "PostReview" r ON r.id = rp."reviewId"
+		WHERE rp."postId" = $1
+		  AND r."organizationId" = $2
+		  AND r.status = 'APPROVED'
+		  AND r."deletedAt" IS NULL
+	)`
+
+	var approved bool
+	if err := s.db.QueryRowContext(ctx, query, postID, orgID).Scan(&approved); err != nil {
+		return false, err
+	}
+	return approved, nil
+}
+
 func (s *PostgresStore) SetOrganizationStreak(ctx context.Context, orgID string, action WorkflowStreakAction) error {
 	switch action {
 	case WorkflowStreakStart:

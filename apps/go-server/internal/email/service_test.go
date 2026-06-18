@@ -29,7 +29,7 @@ func TestServiceSendsViaResend(t *testing.T) {
 	client := &recordingHTTPClient{}
 	service := NewService(Config{
 		Provider:      ProviderResend,
-		FromName:      "Postiz",
+		FromName:      "Gomposter",
 		FromAddress:   "hello@example.com",
 		ResendAPIKey:  "re_test",
 		ResendBaseURL: "https://resend.test",
@@ -57,7 +57,7 @@ func TestServiceSendsViaResend(t *testing.T) {
 	if got := client.request.Header.Get("Authorization"); got != "Bearer re_test" {
 		t.Fatalf("unexpected auth header %q", got)
 	}
-	if !strings.Contains(client.body, `"from":"Postiz \u003chello@example.com\u003e"`) ||
+	if !strings.Contains(client.body, `"from":"Gomposter \u003chello@example.com\u003e"`) ||
 		!strings.Contains(client.body, `"to":"user@example.com"`) ||
 		!strings.Contains(client.body, `"reply_to":"support@example.com"`) {
 		t.Fatalf("unexpected body %s", client.body)

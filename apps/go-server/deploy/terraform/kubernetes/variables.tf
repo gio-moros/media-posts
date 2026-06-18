@@ -11,9 +11,9 @@ variable "kubeconfig_context" {
 }
 
 variable "namespace" {
-  description = "Kubernetes namespace for the Postiz Go API and worker."
+  description = "Kubernetes namespace for the Gomposter Go API and worker."
   type        = string
-  default     = "postiz-go"
+  default     = "gomposter-go"
 }
 
 variable "create_namespace" {
@@ -25,11 +25,11 @@ variable "create_namespace" {
 variable "app_name" {
   description = "Base name used for Kubernetes resources."
   type        = string
-  default     = "postiz-go"
+  default     = "gomposter-go"
 }
 
 variable "image" {
-  description = "Container image containing /app/postiz-api and /app/postiz-worker."
+  description = "Container image containing /app/gomposter-api and /app/gomposter-worker."
   type        = string
 }
 
@@ -165,7 +165,7 @@ variable "worker_replicas" {
 }
 
 variable "worker_task_queues" {
-  description = "Provider activity task queues registered by cmd/worker. Values follow Postiz provider prefixes, e.g. mock, x, linkedin."
+  description = "Provider activity task queues registered by cmd/worker. Values follow Gomposter provider prefixes, e.g. mock, x, linkedin."
   type        = list(string)
   default     = ["mock"]
 }
@@ -326,7 +326,7 @@ variable "resend_api_key" {
 }
 
 variable "openai_api_key" {
-  description = "Optional OPENAI_API_KEY for live image generation when create_runtime_secret is true."
+  description = "Optional OPENAI_API_KEY for live Copilot runtime, autopost copy generation, and image generation when create_runtime_secret is true."
   type        = string
   default     = ""
   sensitive   = true
@@ -336,6 +336,12 @@ variable "openai_image_model" {
   description = "OPENAI_IMAGE_MODEL used for live image generation."
   type        = string
   default     = "gpt-image-1"
+}
+
+variable "openai_chat_model" {
+  description = "OPENAI_CHAT_MODEL used for live Copilot chat, agent runtime completions, and autopost copy generation."
+  type        = string
+  default     = "gpt-4.1"
 }
 
 variable "telegram_token" {
@@ -355,6 +361,18 @@ variable "moltbook_api_base_url" {
   description = "MOLTBOOK_API_BASE_URL used for live Moltbook provider calls."
   type        = string
   default     = "https://www.moltbook.com/api/v1"
+}
+
+variable "heygen_api_base_url" {
+  description = "HEYGEN_API_BASE_URL used for live HeyGen third-party API calls."
+  type        = string
+  default     = "https://api.heygen.com"
+}
+
+variable "reelfarm_api_base_url" {
+  description = "REELFARM_API_BASE_URL used for live Reel.Farm third-party API calls."
+  type        = string
+  default     = "https://reel.farm/api/v1"
 }
 
 variable "github_client_id" {

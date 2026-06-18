@@ -1,7 +1,7 @@
-# Postiz Go Server Migration
+# Gomposter Go Server Migration
 
 This folder is the migration workspace for replacing the current NestJS backend
-and Temporal orchestrator with Go while preserving the existing Postiz frontend,
+and Temporal orchestrator with Go while preserving the existing Gomposter frontend,
 database, Docker, auth, upload, and REST contracts.
 
 ## Scope
@@ -23,7 +23,8 @@ database, Docker, auth, upload, and REST contracts.
 - `internal/autopost`: organization-scoped RSS autopost list/create/update,
   active toggling, soft delete, and RSS feed preview backed by `"AutoPost"`.
   Active feeds start/stop the Go Temporal autopost workflow, whose activity can
-  create deterministic `AUTOPOST` draft posts from new RSS items and update
+  create `AUTOPOST` draft posts from new RSS items, optionally rewrite copy via
+  OpenAI chat completions, optionally attach generated media, and update
   `lastUrl`.
 - `internal/billing`: authenticated billing compatibility routes for current
   subscription reads, checkout status, trial state, discount noops, local
@@ -45,8 +46,9 @@ database, Docker, auth, upload, and REST contracts.
 - `internal/comments`: public post comment listing, authenticated post comment
   creation, and PostgreSQL-backed `"Comments"` reads/writes.
 - `internal/copilot`: Copilot credit allowance compatibility, PostgreSQL-backed
-  Mastra thread/message memory reads, and local-safe empty fallbacks; live
-  OpenAI/Mastra runtime execution is explicitly not implemented yet.
+  Mastra thread/message memory reads, local-safe empty fallbacks, and an
+  OpenAI-backed CopilotKit runtime for chat/agent text responses when
+  `OPENAI_API_KEY` is configured.
 - `internal/publicagent`: API-key protected public agent ingestion with
   PostgreSQL-backed `"PopularPosts"` inserts and deterministic local agent
   state responses.
@@ -77,8 +79,10 @@ database, Docker, auth, upload, and REST contracts.
   optional invite email delivery through Resend or SMTP, role guarded member
   removal, and PostgreSQL-backed `"UserOrganization"`/`"User"` access.
 - `internal/thirdparty`: HeyGen/Reel.Farm catalogue metadata, saved
-  organization integration list/add/delete backed by `"ThirdParty"`, and
-  local-safe provider function/import/submit compatibility responses.
+  organization integration list/add/delete backed by `"ThirdParty"`, provider
+  API-key validation, HeyGen voices/avatars/video generation, Reel.Farm media
+  listing/import normalization, and media-library import through the Go media
+  service.
 - `internal/users`: personal profile and email notification preference
   read/update routes, organization selector routes, API-key rotation, logout,
   and `"User"`/`"Media"`/`"Organization"` backed access.
@@ -117,7 +121,7 @@ go run ./cmd/worker
 
 `cmd/api` requires `DATABASE_URL` and `JWT_SECRET` to enable the database-backed
 routes. Without those it still serves health/root endpoints, but authenticated
-Postiz routes are intentionally not wired. When DB-backed routes are enabled,
+Gomposter routes are intentionally not wired. When DB-backed routes are enabled,
 `cmd/api` also connects to Temporal and starts `postWorkflowV105`-compatible Go
 workflows for scheduled posts. Configure `EMAIL_PROVIDER` plus sender settings
 to enable auth activation/password-reset and team invite email delivery;
@@ -127,7 +131,7 @@ supported provider values are `resend` and `nodemailer`.
 `PostWorkflow`, `AutoPostWorkflow`, `DigestEmailWorkflow`, `StreakWorkflow`,
 and lookup/guard/autopost/digest/streak activities on the `main` task queue,
 and it registers provider publish activities on the task queues listed in
-`WORKER_TASK_QUEUES` (default: `mock`). Queue names follow the existing Postiz
+`WORKER_TASK_QUEUES` (default: `mock`). Queue names follow the existing Gomposter
 provider-prefix convention, so `linkedin-page` maps to the `linkedin` activity
 queue. When `EMAIL_PROVIDER` and sender credentials are configured, publish
 refresh-needed/disabled and provider bad-body failures also send worker emails
@@ -180,7 +184,9 @@ streak reminders, waits two more hours, then clears the streak.
   `DELETE /user/approved-apps/{id}`.
 - Autopost: `GET /autopost`, `POST /autopost`, `PUT /autopost/{id}`,
   `DELETE /autopost/{id}`, `POST /autopost/{id}/active`,
-  `POST /autopost/send`.
+  `POST /autopost/send`. The worker rewrites RSS descriptions when
+  `generateContent` is enabled and `OPENAI_API_KEY` is configured, and attaches
+  generated media when `addPicture` is enabled.
 - Billing compatibility: `GET /billing`, `GET /billing/check/{id}`,
   `GET /billing/check-discount`, `POST /billing/apply-discount`,
   `POST /billing/finish-trial`, `GET /billing/is-trial-finished`,
@@ -209,8 +215,10 @@ streak reminders, waits two more hours, then clears the streak.
   `GET /copilot/{thread}/list`. Thread and message reads use the existing
   `mastra_threads`/`mastra_messages` tables when the API is DB-backed and keep
   empty local fallbacks without a store. Runtime endpoints `POST /copilot/chat`
-  and `POST /copilot/agent` return `501` until the OpenAI/Mastra runtime
-  adapter is ported.
+  and `POST /copilot/agent` accept the CopilotKit GraphQL runtime envelope,
+  call OpenAI chat completions when `OPENAI_API_KEY` is configured, and persist
+  generated user/assistant text memory back to the Mastra tables. Without a
+  configured runtime key they return an explicit `501`.
 - Current user: `GET /user/self`, `GET /user/chatbase-token`,
   `GET /user/agent-media-sso`, `GET /user/impersonate`,
   `POST /user/impersonate`, `GET /user/personal`, `POST /user/personal`,
@@ -240,10 +248,12 @@ streak reminders, waits two more hours, then clears the streak.
   `GET /integrations/moltbook/status`, `PUT /integrations/{id}/group`,
   `PUT /integrations/{id}/customer-name`. Mock social auth URL generation
   returns a local frontend callback URL carrying signed org state; the no-auth
-  mock callback consumes that state and creates/updates the mock channel. Other
-  unauthenticated callback/provider connect paths validate basic request shape
-  and return explicit adapter-gap responses until Redis state and real provider
-  adapters are ported. Extension refresh verifies the signed token, org-scoped
+  mock callback consumes that state and creates/updates the mock channel. Public
+  provider page connect resolves the `organization:{state}` Redis key when
+  `REDIS_URL` is configured and reuses the same provider-page merge/update flow
+  as authenticated page connect. Other unauthenticated callback paths validate
+  basic request shape and return explicit adapter-gap responses until real
+  provider adapters are ported. Extension refresh verifies the signed token, org-scoped
   integration, internal account id, and Chrome-extension provider eligibility
   before the remaining live cookie-auth adapter gap. Channel deletion
   soft-deletes the integration and scheduled post groups associated with it.
@@ -338,7 +348,8 @@ streak reminders, waits two more hours, then clears the streak.
   `POST /third-party/{identifier}`, `DELETE /third-party/{id}`,
   `POST /third-party/{id}/submit`,
   `POST /third-party/function/{id}/{functionName}`,
-  `POST /third-party/{id}/import`.
+  `POST /third-party/{id}/import`. HeyGen and Reel.Farm calls use decrypted
+  saved API keys and import returned media through the configured media service.
 - Webhooks: `GET /webhooks`, `POST /webhooks`, `PUT /webhooks`,
   `DELETE /webhooks/{id}`, `POST /webhooks/send`.
 
@@ -358,7 +369,7 @@ notification count/list read marker,
 user profile/email notification preferences, organization selection,
 API-key rotation, admin errors/platforms/stats, billing
 read/check/trial/prorate/charges compatibility, autopost
-create/list/RSS-preview/active/delete and deterministic RSS-to-draft workflow activity,
+create/list/RSS-preview/active/delete and RSS-to-draft workflow activity with generated copy/media attachment,
 integration settings/time/enable/disable, customer assignment, approved OAuth
 app list/revoke, developer OAuth app create/read/update/rotate/delete, public
 OAuth authorize/token exchange, subscription read/tiers, set CRUD, shortlink
@@ -366,7 +377,8 @@ preference read/update, signature CRUD/default lookup, team list/invite/delete,
 third-party provider list/add/list-media/import/delete, analytics fallback
 routes, public API-key `v1` is-connected/find-slot/upload/integration/group/post
 list/social-auth URL/integration-settings metadata/integration-trigger contract/notification pagination coverage,
-Copilot credits/list/message fallback and Mastra-memory route coverage,
+Copilot credits/list/message fallback, OpenAI runtime route, and Mastra-memory
+route coverage,
 Stripe ignored-event webhook acknowledgement, Enterprise invalid-token safety response,
 no-auth mock social callback and extension-refresh invalid-token/non-extension coverage,
 public tracking/agent route coverage,
@@ -383,13 +395,13 @@ The Go worker now covers the local mocked-provider post path, but it is not yet
 feature-equivalent with the TypeScript orchestrator. Remaining work includes
 the remaining real social provider publish/comment adapters, live provider token refresh adapters,
 real social provider analytics adapters, media conversion,
-Autopost AI copy/image generation parity, real HeyGen/Reel.Farm provider API
-execution and media import, non-mock public API social auth/tool/status adapters,
+non-mock public API social auth/tool/status adapters,
 non-mock no-auth social callback flows backed by Redis/provider
 OAuth/page-fetching and live Chrome-extension cookie auth/token refresh,
-live Copilot/Mastra/OpenAI runtime execution, live post generator AI
-research/image generation/agent graph execution, live provider page fetchers
-and no-auth Redis-backed page connect, Enterprise SaaS handoff/channel mutation
+full Mastra agent tool execution parity beyond text chat completions, live post
+generator AI research/image generation/agent graph execution, live provider
+page fetchers, Enterprise SaaS
+handoff/channel mutation
 internals, additional live Stripe API lookups, and any
 remaining provider-specific route behavior. Do not add a custom polling
 scheduler as a shortcut; Temporal remains the durable workflow runtime for this

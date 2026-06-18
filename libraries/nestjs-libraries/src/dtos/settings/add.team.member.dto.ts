@@ -14,7 +14,7 @@ export class AddTeamMemberDto {
   email: string;
 
   @IsString()
-  @IsIn(['USER', 'ADMIN'])
+  @IsIn(['USER', 'ADMIN', 'COMPLIANCE'])
   role: string;
 
   @IsDefined()

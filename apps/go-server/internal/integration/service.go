@@ -47,10 +47,11 @@ type Store interface {
 }
 
 type Service struct {
-	store            Store
-	telegramProvider TelegramProvider
-	moltbookProvider MoltbookProvider
-	pageFetchers     map[string]ProviderPageFetcher
+	store                  Store
+	telegramProvider       TelegramProvider
+	moltbookProvider       MoltbookProvider
+	pageFetchers           map[string]ProviderPageFetcher
+	providerPageStateStore ProviderPageStateStore
 }
 
 type ProvidersResponse struct {

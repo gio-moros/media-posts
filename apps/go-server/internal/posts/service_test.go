@@ -219,6 +219,65 @@ func TestServiceCreatePostStartsWorkflowForScheduledPost(t *testing.T) {
 	}
 }
 
+func TestServiceCreatePostSubmitsNonDraftForReviewInsteadOfStartingWorkflow(t *testing.T) {
+	store := &recordingStore{
+		integrations: map[string]Integration{
+			"integration_1": {
+				ID:                 "integration_1",
+				ProviderIdentifier: "mock",
+				Name:               "Mock Channel",
+			},
+		},
+		upsertResults: []PostRow{{ID: "post_1"}},
+	}
+	starter := &recordingWorkflowStarter{}
+	reviewer := &recordingReviewSubmitter{
+		result: ReviewSubmissionResult{ReviewID: "review_1", Status: "PENDING"},
+	}
+	service := NewServiceWithWorkflowStarter(store, starter)
+	service.SetReviewSubmitter(reviewer)
+	service.groupGenerator = func() string { return "group_1" }
+
+	got, err := service.CreatePost(context.Background(), "org_1", CreatePostRequest{
+		Type:      "schedule",
+		Date:      "2026-06-17T10:00:00",
+		ShortLink: false,
+		Tags:      []TagInput{},
+		Posts: []PostInput{
+			{
+				Integration: IntegrationRef{ID: "integration_1"},
+				Settings:    map[string]any{},
+				Value:       []PostContent{{Content: "Needs approval", Image: []MediaInput{}}},
+			},
+		},
+	}, CreationMethodWeb)
+	if err != nil {
+		t.Fatalf("create post: %v", err)
+	}
+
+	if len(store.upserts) != 1 {
+		t.Fatalf("expected one post row, got %#v", store.upserts)
+	}
+	if store.upserts[0].State != StateDraft {
+		t.Fatalf("expected pending review post stored as draft, got %#v", store.upserts[0])
+	}
+	if len(starter.started) != 0 {
+		t.Fatalf("expected no workflow start before review approval, got %#v", starter.started)
+	}
+	if reviewer.submission.OrganizationID != "org_1" || reviewer.submission.Type != "schedule" || reviewer.submission.CreationMethod != CreationMethodWeb {
+		t.Fatalf("unexpected review submission metadata: %#v", reviewer.submission)
+	}
+	if len(reviewer.submission.RootPosts) != 1 || reviewer.submission.RootPosts[0].PostID != "post_1" || reviewer.submission.RootPosts[0].ProviderIdentifier != "mock" {
+		t.Fatalf("unexpected review root posts: %#v", reviewer.submission.RootPosts)
+	}
+	if reviewer.submission.Snapshot == "" {
+		t.Fatalf("expected submitted snapshot for audit")
+	}
+	if len(got) != 1 || got[0].ReviewID != "review_1" || got[0].ReviewStatus != "PENDING" {
+		t.Fatalf("expected review metadata in create response, got %#v", got)
+	}
+}
+
 func TestNewServiceWithWorkflowStarterConfiguresStarter(t *testing.T) {
 	store := &recordingStore{
 		integrations: map[string]Integration{
@@ -1058,6 +1117,17 @@ type recordingWorkflowStarter struct {
 	started    []StartPostWorkflowRequest
 	terminated []string
 	err        error
+}
+
+type recordingReviewSubmitter struct {
+	submission ReviewSubmission
+	result     ReviewSubmissionResult
+	err        error
+}
+
+func (s *recordingReviewSubmitter) SubmitPostReview(_ context.Context, req ReviewSubmission) (ReviewSubmissionResult, error) {
+	s.submission = req
+	return s.result, s.err
 }
 
 func (s *recordingWorkflowStarter) StartPostWorkflow(_ context.Context, req StartPostWorkflowRequest) error {

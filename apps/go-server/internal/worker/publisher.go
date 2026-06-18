@@ -23,6 +23,7 @@ var (
 	ErrUnsupportedProvider = errors.New("unsupported provider")
 	ErrRefreshNeeded       = errors.New("refresh channel needed")
 	ErrIntegrationDisabled = errors.New("channel disabled")
+	ErrPostNotApproved     = errors.New("post is not approved")
 )
 
 type PublishRequest struct {
@@ -39,6 +40,7 @@ type WorkflowStore interface {
 	ChangePostState(ctx context.Context, postID string, state string, message string) error
 	CreateNotification(ctx context.Context, orgID string, content string) error
 	NotificationEmailRecipients(ctx context.Context, orgID string, notificationType WorkflowNotificationType) ([]WorkflowEmailRecipient, error)
+	ApprovedForPublish(ctx context.Context, orgID string, postID string) (bool, error)
 	SetOrganizationStreak(ctx context.Context, orgID string, action WorkflowStreakAction) error
 	WebhooksForIntegration(ctx context.Context, orgID string, integrationID string) ([]WorkflowWebhook, error)
 	WebhookPayloadByPostID(ctx context.Context, orgID string, postID string) ([]WorkflowWebhookPost, error)
@@ -257,6 +259,17 @@ func (p *Publisher) PublishPost(ctx context.Context, req PublishRequest) error {
 	}
 
 	post := thread[0]
+	approved, err := p.store.ApprovedForPublish(ctx, req.OrganizationID, post.ID)
+	if err != nil {
+		return err
+	}
+	if !approved {
+		p.approvalRequiredNotification(ctx, post)
+		if err := p.store.ChangePostState(ctx, post.ID, posts.StateDraft, "Compliance approval required"); err != nil {
+			return err
+		}
+		return ErrPostNotApproved
+	}
 	if post.Integration.RefreshNeeded {
 		p.failureNotification(ctx, post, "because you need to reconnect it. Please enable it and try again.")
 		if err := p.store.ChangePostState(ctx, post.ID, posts.StateError, "Refresh channel needed"); err != nil {
@@ -437,6 +450,20 @@ func (p *Publisher) publishFailureNotification(ctx context.Context, post Workflo
 
 func (p *Publisher) publishFailureNotificationWithEmail(ctx context.Context, post WorkflowPost, comments bool, message string) {
 	p.notify(ctx, post.OrganizationID, publishFailureSubject(post, comments), publishFailureContent(post, comments, message), true, WorkflowNotificationFail)
+}
+
+func (p *Publisher) approvalRequiredNotification(ctx context.Context, post WorkflowPost) {
+	subject := fmt.Sprintf(
+		"Post approval is required before publishing on %s for %s",
+		post.Integration.ProviderIdentifier,
+		post.Integration.Name,
+	)
+	content := fmt.Sprintf(
+		"Post approval is required before publishing on %s for %s",
+		post.Integration.ProviderIdentifier,
+		post.Integration.Name,
+	)
+	p.notify(ctx, post.OrganizationID, subject, content, false, WorkflowNotificationInfo)
 }
 
 func publishFailureSubject(post WorkflowPost, comments bool) string {

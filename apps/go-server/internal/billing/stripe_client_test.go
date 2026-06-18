@@ -183,7 +183,7 @@ func TestStripeHTTPClientAdminBillingCalls(t *testing.T) {
 				"status":          "succeeded",
 				"refunded":        false,
 				"amount_refunded": 0,
-				"description":     "Postiz subscription",
+				"description":     "Gomposter subscription",
 				"receipt_url":     "https://stripe.test/receipt",
 				"invoice":         "in_1",
 			}}})

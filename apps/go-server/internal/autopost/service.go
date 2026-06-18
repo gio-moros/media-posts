@@ -40,6 +40,20 @@ type PostCreator interface {
 	FindSlot(ctx context.Context, orgID string, startDate string) string
 }
 
+type ContentGenerator interface {
+	GenerateAutopostContent(ctx context.Context, description string) (string, error)
+}
+
+type ImageCreator interface {
+	CreateAutopostImage(ctx context.Context, orgID string, prompt string) (posts.MediaInput, error)
+}
+
+type ImageCreatorFunc func(ctx context.Context, orgID string, prompt string) (posts.MediaInput, error)
+
+func (f ImageCreatorFunc) CreateAutopostImage(ctx context.Context, orgID string, prompt string) (posts.MediaInput, error) {
+	return f(ctx, orgID, prompt)
+}
+
 type HTTPClient interface {
 	Do(req *http.Request) (*http.Response, error)
 }
@@ -49,6 +63,8 @@ type Service struct {
 	workflows WorkflowController
 	posts     PostCreator
 	client    HTTPClient
+	generator ContentGenerator
+	images    ImageCreator
 	idGen     func() string
 }
 
@@ -131,6 +147,14 @@ func NewServiceWithWorkflowController(store Store, workflows WorkflowController)
 
 func (s *Service) SetPostCreator(postCreator PostCreator) {
 	s.posts = postCreator
+}
+
+func (s *Service) SetContentGenerator(generator ContentGenerator) {
+	s.generator = generator
+}
+
+func (s *Service) SetImageCreator(images ImageCreator) {
+	s.images = images
 }
 
 func (s *Service) List(ctx context.Context, orgID string) ([]AutoPost, error) {
@@ -261,9 +285,14 @@ func (s *Service) RunAutopost(ctx context.Context, id string) error {
 		return nil
 	}
 
-	content := s.autopostContent(*row, feed)
+	content := s.autopostContent(ctx, *row, feed)
 	if content == "" {
 		return nil
+	}
+
+	images, err := s.autopostImages(ctx, *row, feed, content)
+	if err != nil {
+		return err
 	}
 
 	inputs := make([]posts.PostInput, 0, len(integrationIDs))
@@ -278,7 +307,7 @@ func (s *Service) RunAutopost(ctx context.Context, id string) error {
 			Value: []posts.PostContent{{
 				Content: content,
 				Delay:   0,
-				Image:   []posts.MediaInput{},
+				Image:   images,
 			}},
 		})
 	}
@@ -347,10 +376,15 @@ func (s *Service) autopostIntegrationIDs(ctx context.Context, row AutoPost) ([]s
 	return ids, nil
 }
 
-func (s *Service) autopostContent(row AutoPost, feed SendResponse) string {
+func (s *Service) autopostContent(ctx context.Context, row AutoPost, feed SendResponse) string {
 	var description string
 	if row.GenerateContent {
 		description = feed.Description
+		if s.generator != nil && strings.TrimSpace(description) != "" {
+			if generated, err := s.generator.GenerateAutopostContent(ctx, description); err == nil && strings.TrimSpace(generated) != "" {
+				description = generated
+			}
+		}
 	} else if row.Content != nil {
 		description = *row.Content
 	}
@@ -362,6 +396,35 @@ func (s *Service) autopostContent(row AutoPost, feed SendResponse) string {
 		return ""
 	}
 	return strings.ReplaceAll(description, "\n", "\n\n") + "\n\n" + feed.URL
+}
+
+func (s *Service) autopostImages(ctx context.Context, row AutoPost, feed SendResponse, content string) ([]posts.MediaInput, error) {
+	if !row.AddPicture || s.images == nil {
+		return []posts.MediaInput{}, nil
+	}
+	prompt := autopostImagePrompt(feed, content)
+	if prompt == "" {
+		return []posts.MediaInput{}, nil
+	}
+	image, err := s.images.CreateAutopostImage(ctx, row.OrganizationID, prompt)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(image.ID) == "" && strings.TrimSpace(image.Path) == "" {
+		return []posts.MediaInput{}, nil
+	}
+	return []posts.MediaInput{image}, nil
+}
+
+func autopostImagePrompt(feed SendResponse, content string) string {
+	source := strings.TrimSpace(feed.Description)
+	if source == "" {
+		source = strings.TrimSpace(strings.TrimSuffix(content, "\n\n"+feed.URL))
+	}
+	if source == "" {
+		return ""
+	}
+	return "Create a square social media image for this post. Avoid readable text overlays unless essential.\n\nContent:\n" + source
 }
 
 func marshalIntegrations(rows []IntegrationRef) (string, error) {

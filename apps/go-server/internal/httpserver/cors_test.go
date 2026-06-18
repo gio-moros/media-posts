@@ -44,7 +44,7 @@ func TestPostizCORSAcceptsFrontendOriginAndCustomHeaders(t *testing.T) {
 	}
 
 	exposedHeaders := response.Header().Get("Access-Control-Expose-Headers")
-	for _, header := range []string{"reload", "onboarding", "activate", "x-copilotkit-runtime-client-gql-version"} {
+	for _, header := range []string{"reload", "onboarding", "activate", "x-copilotkit-runtime-version", "x-copilotkit-runtime-client-gql-version"} {
 		if !strings.Contains(exposedHeaders, header) {
 			t.Fatalf("expected exposed headers %q to include %q", exposedHeaders, header)
 		}

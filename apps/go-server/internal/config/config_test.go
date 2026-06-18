@@ -10,8 +10,11 @@ func TestLoadFromEnvUsesPostizDefaults(t *testing.T) {
 	t.Setenv("WORKER_TASK_QUEUES", "")
 	t.Setenv("UPLOAD_DIRECTORY", "")
 	t.Setenv("OPENAI_IMAGE_MODEL", "")
+	t.Setenv("OPENAI_CHAT_MODEL", "")
 	t.Setenv("TELEGRAM_API_BASE_URL", "")
 	t.Setenv("MOLTBOOK_API_BASE_URL", "")
+	t.Setenv("HEYGEN_API_BASE_URL", "")
+	t.Setenv("REELFARM_API_BASE_URL", "")
 
 	cfg := LoadFromEnv()
 
@@ -36,11 +39,20 @@ func TestLoadFromEnvUsesPostizDefaults(t *testing.T) {
 	if cfg.OpenAIImageModel != "gpt-image-1" {
 		t.Fatalf("expected default OpenAI image model, got %q", cfg.OpenAIImageModel)
 	}
+	if cfg.OpenAIChatModel != "gpt-4.1" {
+		t.Fatalf("expected default OpenAI chat model, got %q", cfg.OpenAIChatModel)
+	}
 	if cfg.TelegramAPIBaseURL != "https://api.telegram.org" {
 		t.Fatalf("expected default Telegram API base URL, got %q", cfg.TelegramAPIBaseURL)
 	}
 	if cfg.MoltbookAPIBaseURL != "https://www.moltbook.com/api/v1" {
 		t.Fatalf("expected default Moltbook API base URL, got %q", cfg.MoltbookAPIBaseURL)
+	}
+	if cfg.HeyGenAPIBaseURL != "https://api.heygen.com" {
+		t.Fatalf("expected default HeyGen API base URL, got %q", cfg.HeyGenAPIBaseURL)
+	}
+	if cfg.ReelFarmAPIBaseURL != "https://reel.farm/api/v1" {
+		t.Fatalf("expected default Reel.Farm API base URL, got %q", cfg.ReelFarmAPIBaseURL)
 	}
 }
 
@@ -159,6 +171,8 @@ func TestLoadFromEnvReadsProviderRuntimeConfig(t *testing.T) {
 	t.Setenv("TELEGRAM_TOKEN", "telegram-token")
 	t.Setenv("TELEGRAM_API_BASE_URL", "https://telegram.local")
 	t.Setenv("MOLTBOOK_API_BASE_URL", "https://moltbook.local/api/v1")
+	t.Setenv("HEYGEN_API_BASE_URL", "https://heygen.local")
+	t.Setenv("REELFARM_API_BASE_URL", "https://reelfarm.local/api/v1")
 
 	cfg := LoadFromEnv()
 
@@ -171,11 +185,17 @@ func TestLoadFromEnvReadsProviderRuntimeConfig(t *testing.T) {
 	if cfg.MoltbookAPIBaseURL != "https://moltbook.local/api/v1" {
 		t.Fatalf("expected Moltbook API base URL to be loaded, got %q", cfg.MoltbookAPIBaseURL)
 	}
+	if cfg.HeyGenAPIBaseURL != "https://heygen.local" {
+		t.Fatalf("expected HeyGen API base URL to be loaded, got %q", cfg.HeyGenAPIBaseURL)
+	}
+	if cfg.ReelFarmAPIBaseURL != "https://reelfarm.local/api/v1" {
+		t.Fatalf("expected Reel.Farm API base URL to be loaded, got %q", cfg.ReelFarmAPIBaseURL)
+	}
 }
 
 func TestLoadFromEnvReadsEmailConfig(t *testing.T) {
 	t.Setenv("EMAIL_PROVIDER", "resend")
-	t.Setenv("EMAIL_FROM_NAME", "Postiz")
+	t.Setenv("EMAIL_FROM_NAME", "Gomposter")
 	t.Setenv("EMAIL_FROM_ADDRESS", "hello@example.com")
 	t.Setenv("EMAIL_HOST", "smtp.example.com")
 	t.Setenv("EMAIL_PORT", "465")
@@ -187,7 +207,7 @@ func TestLoadFromEnvReadsEmailConfig(t *testing.T) {
 	cfg := LoadFromEnv()
 
 	if cfg.EmailProvider != "resend" ||
-		cfg.EmailFromName != "Postiz" ||
+		cfg.EmailFromName != "Gomposter" ||
 		cfg.EmailFromAddress != "hello@example.com" ||
 		cfg.EmailHost != "smtp.example.com" ||
 		cfg.EmailPort != "465" ||
@@ -235,6 +255,7 @@ func TestLoadFromEnvReadsAgentAPIKey(t *testing.T) {
 	t.Setenv("AGENT_API_KEY", "agent-secret")
 	t.Setenv("OPENAI_API_KEY", "openai-secret")
 	t.Setenv("OPENAI_IMAGE_MODEL", "gpt-image-1")
+	t.Setenv("OPENAI_CHAT_MODEL", "gpt-4.1-mini")
 
 	cfg := LoadFromEnv()
 
@@ -246,6 +267,9 @@ func TestLoadFromEnvReadsAgentAPIKey(t *testing.T) {
 	}
 	if cfg.OpenAIImageModel != "gpt-image-1" {
 		t.Fatalf("expected OpenAI image model to be loaded, got %q", cfg.OpenAIImageModel)
+	}
+	if cfg.OpenAIChatModel != "gpt-4.1-mini" {
+		t.Fatalf("expected OpenAI chat model to be loaded, got %q", cfg.OpenAIChatModel)
 	}
 }
 

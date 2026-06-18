@@ -1,5 +1,5 @@
 output "namespace" {
-  description = "Namespace containing the Postiz Go deployment."
+  description = "Namespace containing the Gomposter Go deployment."
   value       = local.namespace
 }
 

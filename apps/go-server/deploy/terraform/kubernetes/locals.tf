@@ -4,7 +4,7 @@ locals {
 
   base_labels = {
     "app.kubernetes.io/name"       = var.app_name
-    "app.kubernetes.io/part-of"    = "postiz"
+    "app.kubernetes.io/part-of"    = "gomposter"
     "app.kubernetes.io/managed-by" = "terraform"
   }
 
@@ -35,8 +35,11 @@ locals {
     EMAIL_PORT                = var.email_port
     EMAIL_SECURE              = tostring(var.email_secure)
     OPENAI_IMAGE_MODEL        = var.openai_image_model
+    OPENAI_CHAT_MODEL         = var.openai_chat_model
     TELEGRAM_API_BASE_URL     = var.telegram_api_base_url
     MOLTBOOK_API_BASE_URL     = var.moltbook_api_base_url
+    HEYGEN_API_BASE_URL       = var.heygen_api_base_url
+    REELFARM_API_BASE_URL     = var.reelfarm_api_base_url
     GITHUB_CLIENT_ID          = var.github_client_id
     YOUTUBE_CLIENT_ID         = var.youtube_client_id
     POSTIZ_OAUTH_AUTH_URL     = var.postiz_oauth_auth_url

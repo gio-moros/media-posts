@@ -527,6 +527,21 @@ func TestIntegrationAuthenticatedProviderPageConnectRoutes(t *testing.T) {
 	if store.providerPageOrgID != "org_1" || store.providerPageIntegrationID != "integration_1" || store.providerPage.ID != "page_1" {
 		t.Fatalf("unexpected provider page store call: %#v", store)
 	}
+
+	store.providerPageOrgID = ""
+	store.providerPageIntegrationID = ""
+	store.providerPage = integration.ProviderPageInformation{}
+	service.SetProviderPageStateStore(routeProviderPageStateStore{states: map[string]string{"state_1": "org_1"}})
+
+	publicSuccess := httptest.NewRequest(http.MethodPost, "/integrations/public/provider/integration_1/connect", bytes.NewBufferString(`{"state":"state_1","page":"page_2"}`))
+	publicSuccessResponse := httptest.NewRecorder()
+	handler.ServeHTTP(publicSuccessResponse, publicSuccess)
+	if publicSuccessResponse.Code != http.StatusOK {
+		t.Fatalf("public success: expected status %d, got %d with body %q", http.StatusOK, publicSuccessResponse.Code, publicSuccessResponse.Body.String())
+	}
+	if store.providerPageOrgID != "org_1" || store.providerPageIntegrationID != "integration_1" || fetcher.data["page"] != "page_2" {
+		t.Fatalf("unexpected public provider page call: store=%#v fetcher=%#v", store, fetcher)
+	}
 }
 
 func TestIntegrationFunctionReturnsValidatedMockProviderErrors(t *testing.T) {
@@ -869,6 +884,14 @@ func (f *routePageFetcher) FetchPageInformation(_ context.Context, token string,
 	f.token = token
 	f.data = data
 	return f.page, nil
+}
+
+type routeProviderPageStateStore struct {
+	states map[string]string
+}
+
+func (s routeProviderPageStateStore) OrganizationIDForState(_ context.Context, state string) (string, error) {
+	return s.states[state], nil
 }
 
 type integrationRouteStore struct {

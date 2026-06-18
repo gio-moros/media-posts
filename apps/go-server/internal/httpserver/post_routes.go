@@ -82,6 +82,7 @@ func (p postRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
+	req.SubmittedByUserID = authContext.User.ID
 
 	result, err := p.service.CreatePost(r.Context(), authContext.Organization.ID, req, posts.CreationMethodWeb)
 	if err != nil {

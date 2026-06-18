@@ -169,16 +169,34 @@ func (i integrationRoutes) writeConnectResponse(w http.ResponseWriter, created i
 }
 
 func (i integrationRoutes) providerPageConnect(w http.ResponseWriter, r *http.Request) {
-	var req providerPageConnectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var data map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 		writeTextError(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.State == "" {
+	state, _ := data["state"].(string)
+	if strings.TrimSpace(state) == "" {
 		writeTextError(w, http.StatusBadRequest, errors.New("Invalid state"))
 		return
 	}
-	writeTextError(w, http.StatusNotImplemented, errors.New("no-auth provider page connection is not implemented in the Go migration yet"))
+	orgID, err := i.service.OrganizationIDForProviderPageState(r.Context(), state)
+	if err != nil {
+		switch {
+		case errors.Is(err, integration.ErrProviderPageStateStoreGap):
+			writeTextError(w, http.StatusNotImplemented, err)
+		case errors.Is(err, integration.ErrProviderPageStateMissing):
+			writeTextError(w, http.StatusBadRequest, err)
+		default:
+			writeIntegrationError(w, err)
+		}
+		return
+	}
+	result, err := i.service.SaveProviderPage(r.Context(), orgID, r.PathValue("id"), data)
+	if err != nil {
+		writeProviderPageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (i integrationRoutes) authenticatedProviderPageConnect(w http.ResponseWriter, r *http.Request) {

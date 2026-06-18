@@ -443,6 +443,10 @@ func (s *memoryStore) NotificationEmailRecipients(_ context.Context, _ string, _
 	return []postizworker.WorkflowEmailRecipient{}, nil
 }
 
+func (s *memoryStore) ApprovedForPublish(_ context.Context, _ string, _ string) (bool, error) {
+	return true, nil
+}
+
 func (s *memoryStore) SetOrganizationStreak(_ context.Context, _ string, _ postizworker.WorkflowStreakAction) error {
 	return nil
 }

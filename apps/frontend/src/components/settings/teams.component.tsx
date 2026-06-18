@@ -27,6 +27,10 @@ const roles = [
     name: 'Admin',
     value: 'ADMIN',
   },
+  {
+    name: 'Compliance',
+    value: 'COMPLIANCE',
+  },
 ];
 export const AddMember = () => {
   const modals = useModals();
@@ -110,16 +114,16 @@ export const TeamsComponent = () => {
   const user = useUser();
   const modals = useModals();
   const t = useT();
-  const myLevel = user?.role === 'USER' ? 0 : user?.role === 'ADMIN' ? 1 : 2;
+  const myLevel = user?.role === 'USER' || user?.role === 'COMPLIANCE' ? 0 : user?.role === 'ADMIN' ? 1 : 2;
   const getLevel = useCallback(
-    (role: 'USER' | 'ADMIN' | 'SUPERADMIN') =>
-      role === 'USER' ? 0 : role === 'ADMIN' ? 1 : 2,
+    (role: 'USER' | 'ADMIN' | 'SUPERADMIN' | 'COMPLIANCE') =>
+      role === 'USER' || role === 'COMPLIANCE' ? 0 : role === 'ADMIN' ? 1 : 2,
     []
   );
   const loadTeam = useCallback(async () => {
     return (await (await fetch('/settings/team')).json()).users as Array<{
       id: string;
-      role: 'SUPERADMIN' | 'ADMIN' | 'USER';
+      role: 'SUPERADMIN' | 'ADMIN' | 'USER' | 'COMPLIANCE';
       user: {
         email: string;
         id: string;
@@ -184,6 +188,8 @@ export const TeamsComponent = () => {
                   ? t('user', 'User')
                   : p.role === 'ADMIN'
                   ? t('admin', 'Admin')
+                  : p.role === 'COMPLIANCE'
+                  ? t('compliance', 'Compliance')
                   : t('super_admin', 'Super Admin')}
               </div>
               {+myLevel > +getLevel(p.role) ? (

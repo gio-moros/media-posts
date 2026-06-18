@@ -144,7 +144,7 @@ func (s *Service) Delete(ctx context.Context, orgID string, currentRole string, 
 }
 
 func validInvite(req InviteRequest) bool {
-	if req.Role != "USER" && req.Role != "ADMIN" {
+	if req.Role != "USER" && req.Role != "ADMIN" && req.Role != "COMPLIANCE" {
 		return false
 	}
 	if !req.SendEmail {
@@ -160,6 +160,8 @@ func roleLevel(role string) int {
 		return 2
 	case "ADMIN":
 		return 1
+	case "COMPLIANCE":
+		return 0
 	default:
 		return 0
 	}

@@ -69,3 +69,36 @@ func TestPostgresStoreMessagesLoadsMastraMessagesForOwnedThread(t *testing.T) {
 		t.Fatalf("sql expectations: %v", err)
 	}
 }
+
+func TestPostgresStoreSaveRuntimeMessagesUpsertsMastraMemory(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	createdAt := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO mastra_threads (id, "resourceId", title, metadata, "createdAt", "updatedAt") VALUES ($1, $2, $3, NULL, NOW(), NOW()) ON CONFLICT (id) DO UPDATE SET "updatedAt" = NOW(), title = CASE WHEN COALESCE(mastra_threads.title, '') = '' THEN EXCLUDED.title ELSE mastra_threads.title END`)).
+		WithArgs("thread_1", "org_1", "Launch plan").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO mastra_messages (id, thread_id, content, role, type, "createdAt", "resourceId") VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, role = EXCLUDED.role, type = EXCLUDED.type, "resourceId" = EXCLUDED."resourceId"`)).
+		WithArgs("message_1", "thread_1", `{"content":"Write a launch post"}`, "user", "text", createdAt, "org_1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	store := NewPostgresStore(db)
+
+	if err := store.SaveRuntimeMessages(context.Background(), "org_1", "thread_1", "Launch plan", []Message{{
+		ID:        "message_1",
+		Role:      "user",
+		Type:      "text",
+		Content:   MessageContent{Content: "Write a launch post"},
+		CreatedAt: &createdAt,
+	}}); err != nil {
+		t.Fatalf("save runtime messages: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations: %v", err)
+	}
+}

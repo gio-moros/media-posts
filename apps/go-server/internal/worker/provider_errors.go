@@ -98,7 +98,7 @@ var providerErrorRules = []providerErrorRule{
 	{providers: []string{"threads"}, contains: []string{"error validating access token"}, kind: ProviderErrorRefreshToken, message: "Threads access token expired"},
 	{providers: []string{"threads"}, contains: []string{"2207051"}, kind: ProviderErrorBadBody, message: "Error from Meta: We restrict certain activity to protect our community"},
 	{providers: []string{"threads"}, contains: []string{"4279013"}, kind: ProviderErrorBadBody, message: "User restricted"},
-	{providers: []string{"threads"}, contains: []string{"the media could not be fetched from this uri"}, kind: ProviderErrorBadBody, message: "One of the media URLs is invalid or inaccessible, make sure it's being uploaded to Postiz first"},
+	{providers: []string{"threads"}, contains: []string{"the media could not be fetched from this uri"}, kind: ProviderErrorBadBody, message: "One of the media URLs is invalid or inaccessible, make sure it's being uploaded to Gomposter first"},
 	{providers: []string{"threads"}, contains: []string{"text must be at most 500 characters"}, kind: ProviderErrorBadBody, message: "Post text exceeds 500 characters limit"},
 
 	{providers: []string{"facebook"}, contains: []string{"error validating access token"}, kind: ProviderErrorRefreshToken, message: "Please re-authenticate your Facebook account"},
@@ -198,7 +198,7 @@ var providerErrorRules = []providerErrorRule{
 	{providers: []string{"tiktok"}, contains: []string{"spam_risk"}, kind: ProviderErrorBadBody, message: "TikTok detected potential spam"},
 	{providers: []string{"tiktok"}, contains: []string{"reached_active_user_cap"}, kind: ProviderErrorBadBody, message: "Daily active user quota reached, please try again later"},
 	{providers: []string{"tiktok"}, contains: []string{"unaudited_client_can_only_post_to_private_accounts"}, kind: ProviderErrorBadBody, message: "App not approved for public posting, contact support"},
-	{providers: []string{"tiktok"}, contains: []string{"url_ownership_unverified"}, kind: ProviderErrorBadBody, message: "You have to upload the picture/video to Postiz when sending a URL"},
+	{providers: []string{"tiktok"}, contains: []string{"url_ownership_unverified"}, kind: ProviderErrorBadBody, message: "You have to upload the picture/video to Gomposter when sending a URL"},
 	{providers: []string{"tiktok"}, contains: []string{"privacy_level_option_mismatch"}, kind: ProviderErrorBadBody, message: "Privacy level mismatch, please check privacy settings"},
 	{providers: []string{"tiktok"}, contains: []string{"invalid_file_upload"}, kind: ProviderErrorBadBody, message: "Invalid file format or specifications not met"},
 	{providers: []string{"tiktok"}, contains: []string{"invalid_params"}, kind: ProviderErrorBadBody, message: "Invalid request parameters, please check content format"},

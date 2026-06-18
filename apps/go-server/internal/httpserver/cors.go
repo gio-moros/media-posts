@@ -20,6 +20,7 @@ var postizBaseExposedHeaders = []string{
 	"reload",
 	"onboarding",
 	"activate",
+	"x-copilotkit-runtime-version",
 	"x-copilotkit-runtime-client-gql-version",
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,6 +113,54 @@ func TestServiceRunAutopostCreatesDraftAndUpdatesLastURL(t *testing.T) {
 	}
 }
 
+func TestServiceRunAutopostGeneratesContentAndImage(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<rss><channel><item><link>https://example.com/new</link><pubDate>Wed, 17 Jun 2026 10:00:00 +0000</pubDate><description><![CDATA[<p>Original feed description</p>]]></description></item></channel></rss>`))
+	}))
+	defer feed.Close()
+
+	store := &memoryStore{row: AutoPost{
+		ID:              "autopost_1",
+		OrganizationID:  "org_1",
+		Title:           "RSS",
+		URL:             feed.URL,
+		LastURL:         "https://example.com/old",
+		Active:          true,
+		AddPicture:      true,
+		GenerateContent: true,
+		Integrations:    `[{"id":"integration_1"}]`,
+	}}
+	postCreator := &memoryPostCreator{slot: "2026-06-17T11:00:00"}
+	contentGenerator := &memoryContentGenerator{content: "Generated copy"}
+	imageCreator := &memoryImageCreator{image: posts.MediaInput{ID: "media_1", Path: "/uploads/generated.png"}}
+	service := NewService(store)
+	service.SetPostCreator(postCreator)
+	service.SetContentGenerator(contentGenerator)
+	service.SetImageCreator(imageCreator)
+	service.idGen = func() string { return "order_1" }
+
+	if err := service.RunAutopost(context.Background(), "autopost_1"); err != nil {
+		t.Fatalf("run autopost: %v", err)
+	}
+
+	if contentGenerator.description != "Original feed description" {
+		t.Fatalf("unexpected generator description %q", contentGenerator.description)
+	}
+	if !strings.Contains(imageCreator.prompt, "Original feed description") {
+		t.Fatalf("expected image prompt to use feed description, got %q", imageCreator.prompt)
+	}
+	if got := postCreator.request.Posts[0].Value[0].Content; got != "Generated copy\n\nhttps://example.com/new" {
+		t.Fatalf("unexpected generated content %q", got)
+	}
+	images := postCreator.request.Posts[0].Value[0].Image
+	if len(images) != 1 || images[0].ID != "media_1" || images[0].Path != "/uploads/generated.png" {
+		t.Fatalf("unexpected generated images: %#v", images)
+	}
+	if store.updatedLastURL != "https://example.com/new" {
+		t.Fatalf("expected last URL update, got %q", store.updatedLastURL)
+	}
+}
+
 func TestServiceRejectsInvalidAutopost(t *testing.T) {
 	service := NewService(&memoryStore{})
 	if _, err := service.Create(context.Background(), "org_1", Request{Title: "RSS", URL: "file:///etc/passwd"}); err == nil {
@@ -195,6 +244,28 @@ func (w *memoryWorkflow) StartAutopost(_ context.Context, orgID string, id strin
 func (w *memoryWorkflow) StopAutopost(_ context.Context, id string) error {
 	w.stoppedID = id
 	return nil
+}
+
+type memoryContentGenerator struct {
+	description string
+	content     string
+}
+
+func (g *memoryContentGenerator) GenerateAutopostContent(_ context.Context, description string) (string, error) {
+	g.description = description
+	return g.content, nil
+}
+
+type memoryImageCreator struct {
+	orgID  string
+	prompt string
+	image  posts.MediaInput
+}
+
+func (c *memoryImageCreator) CreateAutopostImage(_ context.Context, orgID string, prompt string) (posts.MediaInput, error) {
+	c.orgID = orgID
+	c.prompt = prompt
+	return c.image, nil
 }
 
 func sampleAutoPost(id string) AutoPost {

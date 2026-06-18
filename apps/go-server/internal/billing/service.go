@@ -729,9 +729,9 @@ func customerEmail(email string) string {
 		return email
 	}
 	if email == "" {
-		return "billing@postiz.com"
+		return "billing@gomposter.com"
 	}
-	return email + "@postiz.com"
+	return email + "@gomposter.com"
 }
 
 func newCheckoutID() string {

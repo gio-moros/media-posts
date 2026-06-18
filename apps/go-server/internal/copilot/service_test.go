@@ -2,6 +2,8 @@ package copilot
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +66,53 @@ func TestThreadsAndMessagesUseStoreWhenConfigured(t *testing.T) {
 	}
 }
 
+func TestGenerateUsesRuntimeCompleterAndPersistsMastraMessages(t *testing.T) {
+	createdAt := time.Date(2026, 6, 17, 10, 0, 0, 0, time.UTC)
+	store := &recordingStore{}
+	completer := &recordingCompleter{response: "Here is a launch post."}
+	service := NewServiceWithStoreAndRuntime(store, completer)
+	service.now = func() time.Time { return createdAt }
+
+	resp, err := service.Generate(context.Background(), account.Organization{ID: "org_1"}, RuntimeGenerateRequest{
+		ThreadID: "thread_1",
+		RunID:    "run_1",
+		Agent:    true,
+		Messages: []RuntimeTextMessage{{
+			ID:        "message_1",
+			Role:      "user",
+			Content:   "Write a launch post for Gomposter.",
+			CreatedAt: createdAt,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if resp.ThreadID != "thread_1" || resp.RunID != "run_1" || resp.ParentMessageID != "message_1" {
+		t.Fatalf("unexpected runtime response metadata: %#v", resp)
+	}
+	if resp.Message.Role != "assistant" || resp.Message.Content.Content != "Here is a launch post." {
+		t.Fatalf("unexpected runtime response message: %#v", resp.Message)
+	}
+	if completer.request.Organization.ID != "org_1" || !strings.Contains(completer.request.Instructions, "Gomposter agent") {
+		t.Fatalf("unexpected completer request: %#v", completer.request)
+	}
+	if store.savedOrgID != "org_1" || store.savedThreadID != "thread_1" || store.savedTitle != "Write a launch post for Gomposter." {
+		t.Fatalf("unexpected saved thread metadata: %#v", store)
+	}
+	if len(store.savedMessages) != 2 || store.savedMessages[0].ID != "message_1" || store.savedMessages[1].Role != "assistant" {
+		t.Fatalf("unexpected saved messages: %#v", store.savedMessages)
+	}
+}
+
+func TestGenerateReturnsUnavailableWithoutRuntimeCompleter(t *testing.T) {
+	service := NewService()
+
+	_, err := service.Generate(context.Background(), account.Organization{ID: "org_1"}, RuntimeGenerateRequest{})
+	if !errors.Is(err, ErrRuntimeUnavailable) {
+		t.Fatalf("expected ErrRuntimeUnavailable, got %v", err)
+	}
+}
+
 func TestNormalizeMessageContent(t *testing.T) {
 	cases := []struct {
 		name string
@@ -90,6 +139,10 @@ type recordingStore struct {
 	threadOrgID     string
 	messageOrgID    string
 	messageThreadID string
+	savedOrgID      string
+	savedThreadID   string
+	savedTitle      string
+	savedMessages   []Message
 }
 
 func (s *recordingStore) Threads(_ context.Context, orgID string) ([]ThreadSummary, error) {
@@ -101,4 +154,22 @@ func (s *recordingStore) Messages(_ context.Context, orgID string, threadID stri
 	s.messageOrgID = orgID
 	s.messageThreadID = threadID
 	return s.messages, nil
+}
+
+func (s *recordingStore) SaveRuntimeMessages(_ context.Context, orgID string, threadID string, title string, messages []Message) error {
+	s.savedOrgID = orgID
+	s.savedThreadID = threadID
+	s.savedTitle = title
+	s.savedMessages = messages
+	return nil
+}
+
+type recordingCompleter struct {
+	response string
+	request  RuntimeCompletionRequest
+}
+
+func (c *recordingCompleter) Complete(_ context.Context, req RuntimeCompletionRequest) (string, error) {
+	c.request = req
+	return c.response, nil
 }

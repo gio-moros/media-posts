@@ -56,9 +56,12 @@ type Config struct {
 	AgentAPIKey          string
 	OpenAIAPIKey         string
 	OpenAIImageModel     string
+	OpenAIChatModel      string
 	TelegramToken        string
 	TelegramAPIBaseURL   string
 	MoltbookAPIBaseURL   string
+	HeyGenAPIBaseURL     string
+	ReelFarmAPIBaseURL   string
 	MobileAppScheme      string
 	ChatbaseToken        string
 	AgentMediaSSOKey     string
@@ -111,9 +114,12 @@ func LoadFromEnv() Config {
 		AgentAPIKey:          os.Getenv("AGENT_API_KEY"),
 		OpenAIAPIKey:         os.Getenv("OPENAI_API_KEY"),
 		OpenAIImageModel:     valueOrDefault("OPENAI_IMAGE_MODEL", "gpt-image-1"),
+		OpenAIChatModel:      valueOrDefault("OPENAI_CHAT_MODEL", "gpt-4.1"),
 		TelegramToken:        os.Getenv("TELEGRAM_TOKEN"),
 		TelegramAPIBaseURL:   valueOrDefault("TELEGRAM_API_BASE_URL", "https://api.telegram.org"),
 		MoltbookAPIBaseURL:   valueOrDefault("MOLTBOOK_API_BASE_URL", "https://www.moltbook.com/api/v1"),
+		HeyGenAPIBaseURL:     valueOrDefault("HEYGEN_API_BASE_URL", "https://api.heygen.com"),
+		ReelFarmAPIBaseURL:   valueOrDefault("REELFARM_API_BASE_URL", "https://reel.farm/api/v1"),
 		MobileAppScheme:      os.Getenv("MOBILE_APP_SCHEME"),
 		ChatbaseToken:        os.Getenv("CHATBASE_TOKEN"),
 		AgentMediaSSOKey:     os.Getenv("AGENT_MEDIA_SSO_KEY"),

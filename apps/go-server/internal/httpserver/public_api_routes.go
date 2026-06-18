@@ -196,13 +196,14 @@ func (p publicAPIRoutes) createPost(w http.ResponseWriter, r *http.Request) {
 		creationMethod = "API"
 	}
 	result, err := p.posts.CreatePost(r.Context(), authContext.Organization.ID, posts.CreatePostRequest{
-		Type:      req.Type,
-		Order:     req.Order,
-		ShortLink: req.ShortLink,
-		Inter:     req.Inter,
-		Date:      req.Date,
-		Tags:      req.Tags,
-		Posts:     req.Posts,
+		Type:              req.Type,
+		Order:             req.Order,
+		ShortLink:         req.ShortLink,
+		Inter:             req.Inter,
+		Date:              req.Date,
+		Tags:              req.Tags,
+		Posts:             req.Posts,
+		SubmittedByUserID: authContext.User.ID,
 	}, creationMethod)
 	if err != nil {
 		writePostError(w, err)

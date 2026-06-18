@@ -445,6 +445,87 @@ model Post {
   @@index([integrationId])
 }
 
+model PostReview {
+  id                   String   @id @default(uuid())
+  organizationId       String
+  submitterUserId      String?
+  status               String   @default("PENDING")
+  requestedPublishDate DateTime
+  snapshot             String
+  policySnapshot       String?
+  decisionReason       String?
+  decidedByUserId      String?
+  decidedAt            DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  deletedAt            DateTime?
+
+  @@index([organizationId])
+  @@index([submitterUserId])
+  @@index([status])
+  @@index([requestedPublishDate])
+  @@index([createdAt])
+  @@index([deletedAt])
+}
+
+model PostReviewPost {
+  id                 String   @id @default(uuid())
+  reviewId           String
+  postId             String
+  integrationId      String?
+  integrationName    String?
+  providerIdentifier String
+  group              String?
+  content            String?
+  createdAt          DateTime @default(now())
+
+  @@unique([reviewId, postId])
+  @@index([reviewId])
+  @@index([postId])
+  @@index([integrationId])
+  @@index([providerIdentifier])
+  @@index([group])
+}
+
+model PostReviewEvent {
+  id             String   @id @default(uuid())
+  reviewId       String
+  organizationId String
+  actorUserId    String?
+  type           String
+  payload        String?
+  createdAt      DateTime @default(now())
+
+  @@index([reviewId])
+  @@index([organizationId])
+  @@index([actorUserId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model PostReviewEmail {
+  id             String    @id @default(uuid())
+  reviewId       String
+  organizationId String
+  recipientUserId String?
+  recipientEmail String
+  subject        String
+  html           String
+  status         String    @default("QUEUED")
+  attempts       Int       @default(0)
+  error          String?
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([reviewId])
+  @@index([organizationId])
+  @@index([recipientUserId])
+  @@index([recipientEmail])
+  @@index([status])
+  @@index([createdAt])
+}
+
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
@@ -931,6 +1012,7 @@ enum Provider {
 enum Role {
   SUPERADMIN
   ADMIN
+  COMPLIANCE
   USER
 }
 

@@ -112,17 +112,80 @@ func TestCopilotThreadRoutesReturnStoreBackedMastraMemory(t *testing.T) {
 	}
 }
 
-func TestCopilotRuntimeRoutesReturnExplicitNotImplemented(t *testing.T) {
+func TestCopilotRuntimeRoutesReturnExplicitUnavailableWhenUnconfigured(t *testing.T) {
 	const secret = "postiz-secret"
 	handler := copilotRoutesTestHandler(config.Config{JWTSecret: secret}, copilotRouteResolver(secret), copilot.NewService())
 
-	request := httptest.NewRequest(http.MethodPost, "/copilot/agent", strings.NewReader(`{}`))
+	request := httptest.NewRequest(http.MethodPost, "/copilot/agent", strings.NewReader(`{
+		"operationName":"generateCopilotResponse",
+		"query":"mutation generateCopilotResponse { generateCopilotResponse { threadId } }",
+		"variables":{"data":{"messages":[]}}
+	}`))
 	request.Header.Set("auth", mustRouteJWT(t, secret, "user_1"))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
 	if response.Code != http.StatusNotImplemented {
 		t.Fatalf("expected status %d, got %d with body %q", http.StatusNotImplemented, response.Code, response.Body.String())
+	}
+}
+
+func TestCopilotRuntimeRouteReturnsCopilotKitGraphQLResponse(t *testing.T) {
+	const secret = "postiz-secret"
+	service := copilot.NewServiceWithStoreAndRuntime(nil, &copilotRouteCompleter{response: "Generated launch copy."})
+	handler := copilotRoutesTestHandler(config.Config{JWTSecret: secret}, copilotRouteResolver(secret), service)
+	token := mustRouteJWT(t, secret, "user_1")
+
+	body := `{
+		"operationName":"generateCopilotResponse",
+		"query":"mutation generateCopilotResponse { generateCopilotResponse { threadId messages { __typename } } }",
+		"variables":{
+			"data":{
+				"threadId":"thread_1",
+				"runId":"run_1",
+				"messages":[{
+					"id":"message_1",
+					"createdAt":"2026-06-17T10:00:00Z",
+					"textMessage":{"role":"user","content":"Write launch copy","parentMessageId":null}
+				}]
+			},
+			"properties":{"integrations":[]}
+		}
+	}`
+	request := httptest.NewRequest(http.MethodPost, "/copilot/agent", strings.NewReader(body))
+	request.Header.Set("auth", token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %q", http.StatusOK, response.Code, response.Body.String())
+	}
+	if response.Header().Get("X-CopilotKit-Runtime-Version") != "1.10.6" {
+		t.Fatalf("expected CopilotKit runtime version header, got %q", response.Header().Get("X-CopilotKit-Runtime-Version"))
+	}
+	var decoded struct {
+		Data struct {
+			GenerateCopilotResponse struct {
+				ThreadID string `json:"threadId"`
+				RunID    string `json:"runId"`
+				Messages []struct {
+					TypeName        string   `json:"__typename"`
+					Role            string   `json:"role"`
+					Content         []string `json:"content"`
+					ParentMessageID string   `json:"parentMessageId"`
+				} `json:"messages"`
+			} `json:"generateCopilotResponse"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	graph := decoded.Data.GenerateCopilotResponse
+	if graph.ThreadID != "thread_1" || graph.RunID != "run_1" {
+		t.Fatalf("unexpected graph metadata: %#v", graph)
+	}
+	if len(graph.Messages) != 1 || graph.Messages[0].TypeName != "TextMessageOutput" || graph.Messages[0].Role != "assistant" || graph.Messages[0].Content[0] != "Generated launch copy." {
+		t.Fatalf("unexpected graph messages: %#v", graph.Messages)
 	}
 }
 
@@ -143,6 +206,14 @@ func (s *copilotRouteStore) Messages(_ context.Context, orgID string, threadID s
 	s.messageOrgID = orgID
 	s.messageThreadID = threadID
 	return s.messages, nil
+}
+
+type copilotRouteCompleter struct {
+	response string
+}
+
+func (c *copilotRouteCompleter) Complete(_ context.Context, _ copilot.RuntimeCompletionRequest) (string, error) {
+	return c.response, nil
 }
 
 func copilotRoutesTestHandler(cfg config.Config, resolver *account.ContextResolver, service *copilot.Service) http.Handler {

@@ -68,6 +68,19 @@ func TestServiceInviteAllowsCopyLinkWithoutEmail(t *testing.T) {
 	}
 }
 
+func TestServiceInviteAllowsComplianceRole(t *testing.T) {
+	service := NewService(&serviceStore{}, "https://frontend.local", "postiz-secret")
+	service.idGen = func(int) (string, error) { return "abc12", nil }
+
+	got, err := service.Invite(context.Background(), "org_1", InviteRequest{Role: "COMPLIANCE", SendEmail: false})
+	if err != nil {
+		t.Fatalf("invite compliance: %v", err)
+	}
+	if got.URL == "" {
+		t.Fatalf("expected invite url, got %#v", got)
+	}
+}
+
 func TestServiceInviteValidatesRoleAndEmail(t *testing.T) {
 	service := NewService(&serviceStore{}, "https://frontend.local", "postiz-secret")
 

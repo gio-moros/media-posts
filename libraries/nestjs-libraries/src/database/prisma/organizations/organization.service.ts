@@ -103,8 +103,18 @@ export class OrganizationService {
     // @ts-ignore
     const myRole = org.users[0].role;
     const userRole = findOrgToDelete.users[0].role;
-    const myLevel = myRole === 'USER' ? 0 : myRole === 'ADMIN' ? 1 : 2;
-    const userLevel = userRole === 'USER' ? 0 : userRole === 'ADMIN' ? 1 : 2;
+    const myLevel =
+      myRole === 'USER' || myRole === 'COMPLIANCE'
+        ? 0
+        : myRole === 'ADMIN'
+          ? 1
+          : 2;
+    const userLevel =
+      userRole === 'USER' || userRole === 'COMPLIANCE'
+        ? 0
+        : userRole === 'ADMIN'
+          ? 1
+          : 2;
 
     if (myLevel < userLevel) {
       throw new Error('You do not have permission to delete this user');

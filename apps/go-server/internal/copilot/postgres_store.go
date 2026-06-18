@@ -3,6 +3,9 @@ package copilot
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
 )
 
 type PostgresStore struct {
@@ -63,4 +66,48 @@ func (s *PostgresStore) Messages(ctx context.Context, orgID string, threadID str
 		return nil, err
 	}
 	return messages, nil
+}
+
+func (s *PostgresStore) SaveRuntimeMessages(ctx context.Context, orgID string, threadID string, title string, messages []Message) error {
+	if strings.TrimSpace(orgID) == "" || strings.TrimSpace(threadID) == "" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "New conversation"
+	}
+	const threadQuery = `INSERT INTO mastra_threads (id, "resourceId", title, metadata, "createdAt", "updatedAt") VALUES ($1, $2, $3, NULL, NOW(), NOW()) ON CONFLICT (id) DO UPDATE SET "updatedAt" = NOW(), title = CASE WHEN COALESCE(mastra_threads.title, '') = '' THEN EXCLUDED.title ELSE mastra_threads.title END`
+	if _, err := tx.ExecContext(ctx, threadQuery, threadID, orgID, title); err != nil {
+		return err
+	}
+
+	const messageQuery = `INSERT INTO mastra_messages (id, thread_id, content, role, type, "createdAt", "resourceId") VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, role = EXCLUDED.role, type = EXCLUDED.type, "resourceId" = EXCLUDED."resourceId"`
+	for _, message := range messages {
+		id := strings.TrimSpace(message.ID)
+		if id == "" || strings.TrimSpace(message.Content.Content) == "" {
+			continue
+		}
+		messageType := strings.TrimSpace(message.Type)
+		if messageType == "" {
+			messageType = "text"
+		}
+		content, err := json.Marshal(MessageContent{Content: message.Content.Content})
+		if err != nil {
+			return err
+		}
+		createdAtArg := time.Now().UTC()
+		if message.CreatedAt != nil {
+			createdAtArg = *message.CreatedAt
+		}
+		if _, err := tx.ExecContext(ctx, messageQuery, id, threadID, string(content), normalizeRole(message.Role), messageType, createdAtArg, orgID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

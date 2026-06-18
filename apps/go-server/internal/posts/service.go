@@ -51,9 +51,14 @@ type Store interface {
 type Service struct {
 	store           Store
 	workflowStarter WorkflowStarter
+	reviewSubmitter ReviewSubmitter
 	idGenerator     func() string
 	groupGenerator  func() string
 	now             func() time.Time
+}
+
+type ReviewSubmitter interface {
+	SubmitPostReview(ctx context.Context, req ReviewSubmission) (ReviewSubmissionResult, error)
 }
 
 type WorkflowStarter interface {
@@ -69,6 +74,30 @@ type StartPostWorkflowRequest struct {
 	PostID         string
 	TaskQueue      string
 	State          string
+}
+
+type ReviewSubmission struct {
+	OrganizationID       string
+	SubmittedByUserID    string
+	Type                 string
+	CreationMethod       string
+	RequestedPublishDate time.Time
+	RootPosts            []ReviewSubmissionPost
+	Snapshot             string
+}
+
+type ReviewSubmissionPost struct {
+	PostID             string `json:"postId"`
+	IntegrationID      string `json:"integrationId"`
+	IntegrationName    string `json:"integrationName"`
+	ProviderIdentifier string `json:"providerIdentifier"`
+	Group              string `json:"group"`
+	Content            string `json:"content"`
+}
+
+type ReviewSubmissionResult struct {
+	ReviewID string
+	Status   string
 }
 
 type Integration struct {
@@ -132,13 +161,14 @@ type TagsResponse struct {
 }
 
 type CreatePostRequest struct {
-	Type      string      `json:"type"`
-	Order     string      `json:"order,omitempty"`
-	ShortLink bool        `json:"shortLink"`
-	Inter     int         `json:"inter,omitempty"`
-	Date      string      `json:"date"`
-	Tags      []TagInput  `json:"tags"`
-	Posts     []PostInput `json:"posts"`
+	Type              string      `json:"type"`
+	Order             string      `json:"order,omitempty"`
+	ShortLink         bool        `json:"shortLink"`
+	Inter             int         `json:"inter,omitempty"`
+	Date              string      `json:"date"`
+	Tags              []TagInput  `json:"tags"`
+	Posts             []PostInput `json:"posts"`
+	SubmittedByUserID string      `json:"-"`
 }
 
 type ChangeDateRequest struct {
@@ -221,8 +251,10 @@ type ValidationItem struct {
 }
 
 type CreatePostResult struct {
-	PostID      string `json:"postId"`
-	Integration string `json:"integration"`
+	PostID       string `json:"postId"`
+	Integration  string `json:"integration"`
+	ReviewID     string `json:"reviewId,omitempty"`
+	ReviewStatus string `json:"reviewStatus,omitempty"`
 }
 
 type DeletedPost struct {
@@ -238,8 +270,10 @@ type PostStatusRequest struct {
 }
 
 type PostStatusResponse struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
+	ID           string `json:"id"`
+	State        string `json:"state"`
+	ReviewID     string `json:"reviewId,omitempty"`
+	ReviewStatus string `json:"reviewStatus,omitempty"`
 }
 
 type StatisticsResponse struct {
@@ -432,6 +466,10 @@ func NewServiceWithWorkflowStarter(store Store, starter WorkflowStarter) *Servic
 	return service
 }
 
+func (s *Service) SetReviewSubmitter(submitter ReviewSubmitter) {
+	s.reviewSubmitter = submitter
+}
+
 func (s *Service) ValidatePosts(ctx context.Context, orgID string, inputs []PostInput) ([]ValidationItem, error) {
 	items := make([]ValidationItem, 0, len(inputs))
 	for _, input := range inputs {
@@ -483,7 +521,14 @@ func (s *Service) CreatePost(ctx context.Context, orgID string, req CreatePostRe
 		publishDate = s.now().UTC().Truncate(time.Minute)
 	}
 
+	reviewRequired := s.reviewSubmitter != nil && reviewRequiredForType(req.Type)
+	postState := stateForType(req.Type)
+	if reviewRequired {
+		postState = StateDraft
+	}
+
 	results := make([]CreatePostResult, 0, len(req.Posts))
+	reviewPosts := make([]ReviewSubmissionPost, 0, len(req.Posts))
 	for _, input := range req.Posts {
 		integration := integrationsByID[input.Integration.ID]
 		group := s.groupGenerator()
@@ -523,7 +568,7 @@ func (s *Service) CreatePost(ctx context.Context, orgID string, req CreatePostRe
 				Delay:          value.Delay,
 				Group:          group,
 				ParentPostID:   parentPostID,
-				State:          stateForType(req.Type),
+				State:          postState,
 				Image:          images,
 				Settings:       settings,
 				CreationMethod: creationMethod,
@@ -544,7 +589,15 @@ func (s *Service) CreatePost(ctx context.Context, orgID string, req CreatePostRe
 				PostID:      firstPostID,
 				Integration: input.Integration.ID,
 			})
-			if s.workflowStarter != nil && stateForType(req.Type) != StateDraft && req.Type != "update" {
+			reviewPosts = append(reviewPosts, ReviewSubmissionPost{
+				PostID:             firstPostID,
+				IntegrationID:      input.Integration.ID,
+				IntegrationName:    integration.Name,
+				ProviderIdentifier: integration.ProviderIdentifier,
+				Group:              group,
+				Content:            firstContent(input.Value),
+			})
+			if s.workflowStarter != nil && !reviewRequired && stateForType(req.Type) != StateDraft && req.Type != "update" {
 				_ = s.workflowStarter.StartPostWorkflow(ctx, StartPostWorkflowRequest{
 					OrganizationID: orgID,
 					PostID:         firstPostID,
@@ -552,6 +605,29 @@ func (s *Service) CreatePost(ctx context.Context, orgID string, req CreatePostRe
 					State:          stateForType(req.Type),
 				})
 			}
+		}
+	}
+
+	if reviewRequired && len(reviewPosts) > 0 {
+		snapshot, err := reviewSnapshot(req, creationMethod, reviewPosts)
+		if err != nil {
+			return nil, err
+		}
+		review, err := s.reviewSubmitter.SubmitPostReview(ctx, ReviewSubmission{
+			OrganizationID:       orgID,
+			SubmittedByUserID:    req.SubmittedByUserID,
+			Type:                 req.Type,
+			CreationMethod:       creationMethod,
+			RequestedPublishDate: publishDate,
+			RootPosts:            reviewPosts,
+			Snapshot:             snapshot,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for index := range results {
+			results[index].ReviewID = review.ReviewID
+			results[index].ReviewStatus = review.Status
 		}
 	}
 
@@ -1057,6 +1133,9 @@ func (s *Service) ChangePostStatus(ctx context.Context, orgID string, postID str
 	case "draft":
 		state = StateDraft
 	case "schedule":
+		if s.reviewSubmitter != nil {
+			return s.submitExistingPostForReview(ctx, orgID, postID)
+		}
 		state = StateQueue
 	default:
 		return PostStatusResponse{}, ErrInvalidPost
@@ -1075,6 +1154,51 @@ func (s *Service) ChangePostStatus(ctx context.Context, orgID string, postID str
 		})
 	}
 	return PostStatusResponse{ID: row.ID, State: row.State}, nil
+}
+
+func (s *Service) submitExistingPostForReview(ctx context.Context, orgID string, postID string) (PostStatusResponse, error) {
+	rows, err := s.store.PostThreadByID(ctx, orgID, postID)
+	if err != nil {
+		return PostStatusResponse{}, err
+	}
+	rows = arrangeRowsByParent(rows, "")
+	if len(rows) == 0 {
+		return PostStatusResponse{}, ErrInvalidPost
+	}
+	root := rows[0]
+	row, err := s.store.ChangePostStatus(ctx, orgID, root.ID, StateDraft)
+	if err != nil {
+		return PostStatusResponse{}, err
+	}
+	snapshot, err := marshalString(map[string]any{
+		"postId": root.ID,
+		"thread": rows,
+		"action": "schedule",
+	})
+	if err != nil {
+		return PostStatusResponse{}, err
+	}
+	review, err := s.reviewSubmitter.SubmitPostReview(ctx, ReviewSubmission{
+		OrganizationID:       orgID,
+		Type:                 "schedule",
+		CreationMethod:       root.CreationMethod,
+		RequestedPublishDate: root.PublishDate,
+		RootPosts: []ReviewSubmissionPost{
+			{
+				PostID:             root.ID,
+				IntegrationID:      root.Integration.ID,
+				IntegrationName:    root.Integration.Name,
+				ProviderIdentifier: root.Integration.ProviderIdentifier,
+				Group:              root.Group,
+				Content:            root.Content,
+			},
+		},
+		Snapshot: snapshot,
+	})
+	if err != nil {
+		return PostStatusResponse{}, err
+	}
+	return PostStatusResponse{ID: row.ID, State: StateDraft, ReviewID: review.ReviewID, ReviewStatus: review.Status}, nil
 }
 
 func (s *Service) UpdateReleaseID(ctx context.Context, orgID string, postID string, releaseID string) (PostRow, error) {
@@ -1358,8 +1482,32 @@ func stateForType(postType string) string {
 	return StateQueue
 }
 
+func reviewRequiredForType(postType string) bool {
+	return postType != "draft" && postType != "update"
+}
+
 func taskQueueForProvider(providerIdentifier string) string {
 	return strings.ToLower(strings.Split(providerIdentifier, "-")[0])
+}
+
+func firstContent(values []PostContent) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0].Content
+}
+
+func reviewSnapshot(req CreatePostRequest, creationMethod string, roots []ReviewSubmissionPost) (string, error) {
+	payload := struct {
+		Request        CreatePostRequest      `json:"request"`
+		CreationMethod string                 `json:"creationMethod"`
+		RootPosts      []ReviewSubmissionPost `json:"rootPosts"`
+	}{
+		Request:        req,
+		CreationMethod: creationMethod,
+		RootPosts:      roots,
+	}
+	return marshalString(payload)
 }
 
 func intervalPointer(value int) *int {

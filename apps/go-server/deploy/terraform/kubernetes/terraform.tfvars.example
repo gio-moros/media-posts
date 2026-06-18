@@ -1,24 +1,27 @@
-namespace = "postiz-go"
-app_name  = "postiz-go"
-image     = "ghcr.io/your-org/postiz-go:latest"
+namespace = "gomposter-go"
+app_name  = "gomposter-go"
+image     = "ghcr.io/your-org/gomposter-go:latest"
 
 frontend_url         = "https://app.example.com"
 main_url             = "https://app.example.com"
-backend_internal_url = "http://postiz-go-api.postiz-go.svc.cluster.local"
+backend_internal_url = "http://gomposter-go-api.gomposter-go.svc.cluster.local"
 temporal_address     = "temporal-frontend.temporal.svc.cluster.local:7233"
 temporal_namespace   = "default"
 cloudflare_bucket_url = "https://media.example.com"
 worker_task_queues   = ["mock", "telegram", "moltbook"]
 stripe_publishable_key = ""
-email_provider       = ""
+email_provider       = "" # resend or nodemailer; also used for compliance review emails.
 email_from_name      = ""
 email_from_address   = ""
 email_host           = ""
 email_port           = ""
 email_secure         = false
 openai_image_model   = "gpt-image-1"
+openai_chat_model    = "gpt-4.1"
 telegram_api_base_url = "https://api.telegram.org"
 moltbook_api_base_url = "https://www.moltbook.com/api/v1"
+heygen_api_base_url = "https://api.heygen.com"
+reelfarm_api_base_url = "https://reel.farm/api/v1"
 github_client_id     = "github-client-id"
 youtube_client_id    = "google-oauth-client-id"
 postiz_oauth_auth_url     = "https://idp.example.com/oauth/authorize"
@@ -32,12 +35,12 @@ postiz_oauth_userinfo_url = "https://idp.example.com/oauth/userinfo"
 # openai_api_key = "sk-..."
 # telegram_token = "123456:telegram-bot-token"
 
-runtime_secret_name = "postiz-go-runtime"
+runtime_secret_name = "gomposter-go-runtime"
 
 ingress_enabled         = true
 ingress_host            = "api.example.com"
 ingress_class_name      = "nginx"
-ingress_tls_secret_name = "postiz-go-api-tls"
+ingress_tls_secret_name = "gomposter-go-api-tls"
 ingress_annotations = {
   "cert-manager.io/cluster-issuer" = "letsencrypt-prod"
 }

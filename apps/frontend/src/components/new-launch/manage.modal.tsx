@@ -407,17 +407,27 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       }
 
       if (!dummy) {
-        addEditSets
-          ? addEditSets(data)
-          : await fetch('/posts', {
-              method: 'POST',
-              body: JSON.stringify(data),
-            });
+        const result = addEditSets
+          ? await addEditSets(data)
+          : await (
+              await fetch('/posts', {
+                method: 'POST',
+                body: JSON.stringify(data),
+              })
+            ).json();
 
         if (!addEditSets) {
           mutate();
+          const submittedForReview = Array.isArray(result)
+            ? result.some((item) => item?.reviewId)
+            : false;
           toaster.show(
-            !existingData.integration
+            submittedForReview
+              ? t(
+                  'submitted_for_compliance_review',
+                  'Submitted for compliance review'
+                )
+              : !existingData.integration
               ? t('added_successfully', 'Added successfully')
               : t('updated_successfully', 'Updated successfully')
           );

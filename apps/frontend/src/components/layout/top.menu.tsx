@@ -55,6 +55,34 @@ export const useMenuItem = () => {
       path: '/launches',
     },
     {
+      name: t('pre_review', 'Pre-Review'),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="21"
+          height="21"
+          viewBox="0 0 21 21"
+          fill="none"
+        >
+          <path
+            d="M7.5 10.5L9.5 12.5L13.5 8.5M6.5 3.5H14.5C15.6046 3.5 16.5 4.39543 16.5 5.5V15.5C16.5 16.6046 15.6046 17.5 14.5 17.5H6.5C5.39543 17.5 4.5 16.6046 4.5 15.5V5.5C4.5 4.39543 5.39543 3.5 6.5 3.5Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M8 1.5H13"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      ),
+      path: '/pre-review',
+      role: ['COMPLIANCE', 'ADMIN', 'SUPERADMIN'],
+    },
+    {
       name: 'Agent',
       icon: (
         <svg
@@ -246,7 +274,7 @@ export const useMenuItem = () => {
           />
         </svg>
       ),
-      path: 'https://affiliate.postiz.com',
+      path: 'https://affiliate.gomposter.com',
       role: ['ADMIN', 'SUPERADMIN', 'USER'],
       requireBilling: true,
     },
